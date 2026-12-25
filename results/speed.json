@@ -1,0 +1,7 @@
+{"examples":[{"name":"Marble","blocks":14,"plain":{"work":32,"bytes":536,"nanoseconds":3.6},"optimized":{"work":32,"bytes":536,"nanoseconds":3.6}},
+{"name":"Battery heater","blocks":18,"plain":{"work":29,"bytes":488,"nanoseconds":5.2},"optimized":{"work":29,"bytes":488,"nanoseconds":5.2}},
+{"name":"Arm joint","blocks":20,"plain":{"work":69,"bytes":868,"nanoseconds":12.1},"optimized":{"work":68,"bytes":856,"nanoseconds":12.1}},
+{"name":"Drone height","blocks":29,"plain":{"work":70,"bytes":864,"nanoseconds":12.4},"optimized":{"work":70,"bytes":864,"nanoseconds":12.4}}],"byHand":{"bytes":516,"nanoseconds":3.0},"compiler":[{"blocks":10,"milliseconds":0.041,"lines":20},
+{"blocks":100,"milliseconds":0.420,"lines":100},
+{"blocks":1000,"milliseconds":4.818,"lines":391},
+{"blocks":10000,"milliseconds":61.596,"lines":2291}],"savings":{"before":35552,"after":28500}}

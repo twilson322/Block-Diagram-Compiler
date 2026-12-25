@@ -1,0 +1,37 @@
+# Holds a drone at a height. It mixes a slow height sensor with a fast accelerometer, and corrects
+# the thrust for how far the drone leans and how low its battery is.
+diagram drone_height
+rate 400 Hz
+
+input lidar_height [m] from 0 to 40
+input upward_acceleration [m/s^2] from -40 to 40
+input lean [rad] from -0.6 to 0.6
+input battery [V] from 9 to 17
+input wanted_height [m] from 0 to 30
+
+height_error = sum +lidar_height -height every=8
+correction = gain height_error by=3[1/s]
+correction_2 = gain height_error by=2.25[1/s^2]
+climb_change = sum +upward_acceleration +correction_2
+climb = integrate climb_change start=0 low=-15[m/s] high=15[m/s]
+height_change = sum +climb +correction
+height = integrate height_change start=0 low=-1[m] high=41[m]
+
+error = sum +wanted_height -height
+wanted_climb_raw = gain error by=1.2[1/s]
+wanted_climb = limit wanted_climb_raw low=-2[m/s] high=4[m/s]
+climb_error = sum +wanted_climb -climb
+push = gain climb_error by=5[1/s]
+gravity = constant value=9.81[m/s^2]
+total = sum +push +gravity
+mass = constant value=1.4[kg]
+lift = product *total *mass
+upright = cosine lean
+safe_upright = limit upright low=0.5 high=1
+thrust = product *lift /safe_upright
+full_battery = constant value=16.8[V]
+sag = product *full_battery /battery
+strong = product *thrust *sag
+command = gain strong by=0.025[1/N]
+safe_command = limit command low=0.05 high=0.95
+output throttle = safe_command

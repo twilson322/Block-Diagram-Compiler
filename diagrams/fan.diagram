@@ -1,0 +1,6 @@
+diagram fan
+rate 100 Hz
+input motor_heat [K] from 290 to 400
+wish = gain motor_heat by=0.003[1/K]
+speed = limit wish low=0 high=1
+output fan_speed = speed

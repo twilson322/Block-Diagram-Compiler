@@ -1,0 +1,188 @@
+{
+ "summary": "A compiler that turns the block diagrams engineers draw for controllers into C code for the robot, and finds wrong units and endless loops before anything runs.",
+ "coverAlt": "A marble on a turquoise plate that two motors tilt, chasing a yellow ring",
+ "dek": "Engineers draw controllers as block diagrams, but robots run code. I wrote a program that turns one into the other, and tested it with {diagrams} random diagrams.",
+ "figures": [
+  {
+   "value": "{diagrams}",
+   "label": "random diagrams, compiled in four ways, give the right answer in every bit"
+  },
+  {
+   "value": "{bugCount} of {bugCount}",
+   "label": "kinds of bugs that I planted in the compiler are caught by these tests"
+  },
+  {
+   "value": "{marbleBytes} bytes",
+   "label": "for the marble controller on a small robot chip. My own version by hand takes {handBytes}"
+  },
+  {
+   "value": "{largeTime} ms",
+   "label": "to compile a diagram with {largeBlocks} blocks"
+  }
+ ],
+ "drawIntro": "This diagram balances a marble on a plate. Change it, and it becomes new C code that takes over at once.",
+ "huntIntro": "How do you know that a compiler is right? Plant a bug in it and see if the tests notice. Each one makes up a random diagram, compiles it, runs the code and compares every bit with the right answer.",
+ "huntNote": "The right answer comes from a second program, which runs the diagram block by block without compiling it. All of this happens in your browser.",
+ "story": [
+  {
+   "heading": "The Problem",
+   "text": "A controller often starts as a drawing. Someone then writes the code by hand, and small mistakes slip in: a wrong sign, degrees instead of radians, two lines in the wrong order."
+  },
+  {
+   "heading": "The Idea",
+   "text": "Let a program write the code. The drawing stays the only thing that people change, and the code always says the same as the drawing."
+  },
+  {
+   "heading": "The Checks",
+   "text": "The compiler knows the unit of every wire and refuses to add meters to seconds. It also finds blocks that wait for each other forever, and divisions that could be by zero."
+  },
+  {
+   "heading": "The Speeds",
+   "text": "A camera sends 60 photos a second and the motors want 480 commands. Blocks can run at different speeds in one diagram, and the compiler keeps each value until the next one is ready."
+  },
+  {
+   "heading": "The Proof",
+   "text": "From the range of the inputs, the compiler works out how small and how large each wire can get. If a limit can never act, it is left out of the code."
+  },
+  {
+   "heading": "The Trust",
+   "text": "One wrong digit in a compiler is wrong in every robot. So I test it against a second program that shares no code with it, and the two have to agree in every bit."
+  }
+ ],
+ "section": [
+  "The compiler is written in Rust and uses no libraries. A diagram goes through five steps."
+ ],
+ "sectionLabels": [
+  ["read", "Read the diagram, and say which line is wrong if something is"],
+  ["check", "Check the units, the wires and the loops"],
+  ["order", "Put the blocks in an order in which each one has what it needs"],
+  ["shorten", "Take out work that changes nothing, such as limits that never act"],
+  ["write", "Write C for robots, or WebAssembly for browsers like yours"]
+ ],
+ "results": [
+  {
+   "short": "Random tests",
+   "heading": "No Wrong Bit in {diagrams} Diagrams",
+   "text": [
+    "Each random diagram has up to 60 blocks, and {severalRates} of them mix several speeds. I ran every one in four ways and compared {outputs} numbers.",
+    "Some inputs are broken on purpose, such as sensors that send infinity or nothing at all."
+   ],
+   "chart": "@hosts"
+  },
+  {
+   "short": "Planted bugs",
+   "heading": "How Fast Each Bug Is Caught",
+   "text": [
+    "I planted {plants} bugs of each kind. Most random diagrams show a wrong sign at once.",
+    "The best hidden bug treats x + 0 as x. That is only wrong for a negative zero, so it takes about {rarest} diagrams to see it. The full test has {diagrams}."
+   ],
+   "chart": "@bugs"
+  },
+  {
+   "short": "Mistakes",
+   "heading": "Wrong Diagrams Are Refused",
+   "text": [
+    "I put one mistake into each of {wrongDiagrams} correct diagrams. The compiler refused all of them, gave the right reason and named the right line."
+   ],
+   "chart": "@mistakes"
+  },
+  {
+   "short": "Code size",
+   "heading": "Small Enough for a Motor Chip",
+   "text": [
+    "These four controllers fit in less than 1 KB each on a Cortex-M4, a chip that is common in motor drives.",
+    "For the marble, the code is {extraBytes} larger than what I wrote by hand, and a step takes {marbleTime} ns instead of {handTime} ns on my computer."
+   ],
+   "chart": "@sizes"
+  },
+  {
+   "short": "Speed",
+   "heading": "Large Diagrams Take Milliseconds",
+   "text": [
+    "The time grows in step with the diagram. Even {largeBlocks} blocks are done before you notice.",
+    "That is why the page can compile again with every change you make."
+   ],
+   "chart": "@compiler"
+  },
+  {
+   "short": "Less work",
+   "heading": "What Shortening Is Worth",
+   "text": [
+    "In random diagrams the compiler removes {saved} of the work, because they are full of blocks that do nothing useful.",
+    "In the four controllers that I drew myself it finds almost nothing to remove. A careful drawing leaves little to save."
+   ],
+   "chart": "@savings"
+  },
+  {
+   "short": "Marble",
+   "heading": "{stayed} of {runs} Marbles Stay On",
+   "text": [
+    "The compiled controller follows a circle in {runs} runs. The camera is late and noisy, and halfway through someone flicks the marble.",
+    "It stays {miss} mm from its target on average. Single and double precision do equally well, so the smaller numbers are enough."
+   ],
+   "chart": "@plate"
+  }
+ ],
+ "log": [
+  {
+   "title": "A Slow Block Answered Too Fast",
+   "symptom": "Two random diagrams gave a wrong number on every system.",
+   "cause": "The compiler skipped a block that turns yes into no and read its input instead. But that block ran slowly, and its input had already changed.",
+   "fix": "It now only looks through a block that runs at the same speed. The diagram is a test of its own."
+  },
+  {
+   "title": "The Unit Got Lost",
+   "symptom": "Some correct loops were refused because of their units.",
+   "cause": "In a loop, each block asked the next one for its unit, and nobody answered.",
+   "fix": "If nobody in a loop names a unit, one block starts without any, and the others follow."
+  },
+  {
+   "title": "The Code Did Not Compile",
+   "symptom": "The first C files stopped with errors.",
+   "cause": "A line was missing for yes and no values, and inputs that nobody reads gave warnings.",
+   "fix": "Every random diagram must now pass both C compilers with all warnings on."
+  },
+  {
+   "title": "The Range Was Too Wide",
+   "symptom": "A smoothed signal between -1 and 1 was said to reach 1.8.",
+   "cause": "The compiler guessed how far a growing value would go, and guessed too far.",
+   "fix": "It now watches how fast the growth slows down and works out where it ends."
+  },
+  {
+   "title": "The Marble Came Late",
+   "symptom": "It followed the ring 54 mm behind.",
+   "cause": "This was my diagram, not the compiler. The brake acted against every motion, also against the wanted one.",
+   "fix": "The brake now acts on how the error changes. The marble is within {miss} mm."
+  },
+  {
+   "title": "The Sine Was Not the Same",
+   "symptom": "The sine of a C library can differ from one computer to the next.",
+   "cause": "Each library rounds the last digit in its own way.",
+   "fix": "The compiler writes its own sine from simple steps, so all four ways agree."
+  }
+ ],
+ "testIntro": "{testCount} automated checks run in about {testSeconds} s, and the long study repeats them on {diagrams} diagrams. These are the main ones.",
+ "tests": [
+  "Compiled C gives the same bits as the second program.",
+  "Every number stays inside the range that was worked out for it.",
+  "Wrong units, endless loops and divisions by zero are refused.",
+  "The built-in sine matches the exact one.",
+  "The same diagram always gives the same files.",
+  "Every kind of bug can be planted."
+ ],
+ "notes": [
+  {
+   "heading": "Where the Numbers Come From",
+   "text": "A script reads every number on this page from saved study results."
+  },
+  {
+   "heading": "What Is Left Out",
+   "text": "It reads its own simple text files, not files from Simulink. All blocks carry single numbers, not lists. The code sizes come from a compiler for the chip, but I have not run the code on one."
+  },
+  {
+   "heading": "References",
+   "text": "Yang and others (2011), Csmith, random tests for C compilers. Cousot and Cousot (1977), ranges of values. Cody and Waite (1980), sine."
+  }
+ ],
+ "run": "# From the repository folder\ncargo test --release\n\n# Compile a diagram to C\ncargo run --release --bin blockc -- diagrams/marble.diagram\n\n# Every study, about 10 minutes on two cores.\n# It needs gcc, clang and Node.\ncargo run --release --bin study\n\n# Then, for this page\nsh tools/build_web.sh <site page folder>\npython3 tools/export_web_data.py <site page folder> <site projects.json>"
+}

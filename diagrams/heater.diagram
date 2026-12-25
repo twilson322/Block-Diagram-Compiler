@@ -1,0 +1,27 @@
+# Keeps a battery warm. The heater only works when the charger is connected and nothing is too hot,
+# and it does not switch back and forth when the temperature sits near its limit.
+diagram heater
+rate 10 Hz
+
+input pack_temperature [K] from 230 to 380
+input heater_temperature [K] from 230 to 480
+input charger_voltage [V] from 0 to 60
+
+least_voltage = constant value=44[V]
+connected = less least_voltage charger_voltage
+
+cold = constant value=283[K]
+warm = constant value=288[K]
+is_cold = less pack_temperature cold
+is_warm = less warm pack_temperature
+was_heating = delay heating start=no
+stay_on = or is_cold was_heating
+not_warm = not is_warm
+wants_heat = and stay_on not_warm
+heating = and wants_heat connected
+
+average = smooth heater_temperature time=2[s] every=5
+share = table average x=300,340,400[K] y=1,0.6,0
+nothing = constant value=0
+duty = switch heating share nothing
+output heater_duty = duty

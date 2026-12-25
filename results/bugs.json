@@ -1,0 +1,10 @@
+{"plants":1000,"bugs":[{"name":"Subtracts the wrong way around","diagrams":1411,"noticed":789},
+{"name":"Treats equal as less","diagrams":3014,"noticed":281},
+{"name":"Adds in another order","diagrams":4340,"noticed":287},
+{"name":"Updates a delay too early","diagrams":2972,"noticed":799},
+{"name":"Forgets a start value","diagrams":3641,"noticed":814},
+{"name":"Runs a slow block too often","diagrams":3391,"noticed":724},
+{"name":"Removes a limit that is needed","diagrams":6236,"noticed":228},
+{"name":"Simplifies x + 0 to x","diagrams":14967,"noticed":47},
+{"name":"Rounds a constant","diagrams":2051,"noticed":664},
+{"name":"Mixes up two memories","diagrams":2514,"noticed":840}]}

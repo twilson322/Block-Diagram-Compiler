@@ -1,0 +1,30 @@
+# Moves one joint of a robot arm. It carries the arm's weight with the motor, and follows a smooth
+# version of the wanted angle, so a sudden command does not jerk the arm.
+diagram arm_joint
+rate 1000 Hz
+
+input angle [rad] from -3.2 to 3.2
+input motor_speed [rpm] from -6000 to 6000
+input wanted_angle [deg] from -170 to 170
+tunable stiffness = 90 [N*m/rad] from 0 to 300
+tunable damping = 6 [N*m*s/rad] from 0 to 40
+
+joint_speed = gain motor_speed by=0.01
+smooth_speed = smooth joint_speed time=2[ms]
+goal = smooth wanted_angle time=150[ms] every=10
+goal_speed = slope goal every=10
+
+angle_error = sum +goal -angle
+speed_error = sum +goal_speed -smooth_speed
+spring = product *angle_error *stiffness
+damper = product *speed_error *damping
+
+upright = sine angle
+weight = gain upright by=24.5[N*m]
+sum_error = integrate angle_error start=0 low=-0.05[rad*s] high=0.05[rad*s]
+trim = gain sum_error by=200[N*m/rad/s]
+
+torque = sum +spring +damper +trim +weight
+safe_torque = limit torque low=-80[N*m] high=80[N*m]
+current = gain safe_torque by=0.125[A/N/m]
+output motor_current [A] = current

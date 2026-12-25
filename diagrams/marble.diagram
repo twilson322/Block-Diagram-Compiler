@@ -1,0 +1,21 @@
+# Keeps a marble at a target on a plate that tilts. A camera sees the marble 60 times a second.
+diagram marble
+rate 480 Hz
+
+input position [m] from -0.25 to 0.25
+input target [m] from -0.2 to 0.2
+tunable stiffness = 2.6 [rad/m] from 0 to 6
+tunable damping = 1.1 [rad*s/m] from 0 to 3
+
+seen = smooth position time=20[ms] every=8
+goal = smooth target time=60[ms] every=8
+error = sum +goal -seen every=8
+closing = slope error every=8
+total = integrate error start=0 low=-0.05[m*s] high=0.05[m*s] every=8
+
+push = product *error *stiffness
+brake = product *closing *damping
+hold = gain total by=0.8[rad/m/s]
+wanted = sum +push +brake +hold
+safe = limit wanted low=-12[deg] high=12[deg]
+output tilt [rad] = safe

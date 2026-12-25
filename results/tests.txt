@@ -1,0 +1,57 @@
+    Finished `release` profile [optimized] target(s) in 0.14s
+     Running unittests src/lib.rs (target/release/deps/blocks-4aa07982f7fe44ce)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/blockc.rs (target/release/deps/blockc-54022b1b067160eb)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/study/main.rs (target/release/deps/study-0ca355ff57da5011)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/diagrams.rs (target/release/deps/diagrams-e0dd996299175088)
+
+running 6 tests
+test a_loop_needs_a_delay ... ok
+test a_limit_makes_a_division_safe ... ok
+test a_sum_needs_equal_units ... ok
+test other_mistakes_are_named ... ok
+test units_compare_by_meaning ... ok
+test every_example_compiles ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/hosts.rs (target/release/deps/hosts-9d9d39351d14d63b)
+
+running 1 test
+test compiled_c_matches_the_interpreter ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.23s
+
+     Running tests/programs.rs (target/release/deps/programs-f3511556d6aa804e)
+
+running 7 tests
+test a_needless_limit_is_removed ... ok
+test a_slow_not_holds_its_answer ... ok
+test a_smooth_block_never_leaves_its_input ... ok
+test every_bug_can_be_planted ... ok
+test output_is_repeatable ... ok
+test the_sine_is_accurate ... ok
+test ranges_hold_what_happens ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+   Doc-tests blocks
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
