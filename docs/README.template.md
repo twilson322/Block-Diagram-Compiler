@@ -30,11 +30,13 @@ Project page, where you can edit a diagram and watch its code drive a machine: h
 5. **Optimizer** (`src/optimize.rs`): constant folding, common subexpressions and dead code. It leaves out every rule that could change a bit, such as `x + 0 = x`.
 6. **Output** (`src/emit_c.rs`, `src/emit_wasm.rs`): readable C99 without heap memory or libraries beyond `floor` and `fabs`, and WebAssembly bytes written directly.
 
+`chip/` holds the start-up code, linker script and the few C library functions that the generated code needs to run on the Cortex-M4.
+
 Blocks can run at different rates. A slow block holds its result until its next run.
 
 ## Results
 
-- {diagrams} random diagrams ran with gcc, clang, gcc with address and undefined-behavior checks, and as WebAssembly, half of them in single precision. All {outputs} outputs matched the interpreter in every bit.
+- {diagrams} random diagrams ran with gcc, clang, gcc with address and undefined-behavior checks, and as WebAssembly, half of them in single precision. The {chipDiagrams} single-precision ones also ran on an emulated Cortex-M4. All {outputs} outputs matched the interpreter in every bit.
 - {plants} bugs of each of {bugCount} kinds were planted in compiled programs. The rarest shows up in 1 of about {rarest} diagrams, so the full run would catch every kind.
 - {wrongDiagrams} diagrams with one mistake each were all refused with the right reason and line.
 - The marble controller takes {marbleBytes} bytes on a Cortex-M4, and a version written by hand {handBytes}.
@@ -44,7 +46,7 @@ Blocks can run at different rates. A slow block holds its result until its next 
 ## Limits
 
 - It does not read Simulink files. Signals are single numbers or truths, not vectors.
-- The generated code was measured for a Cortex-M4 but not run on one.
+- The Cortex-M4 is QEMU's `mps2-an386` board. It runs the chip's instructions but says nothing about timing, and no physical board was used.
 - Compilers must not merge a multiplication and an addition into one step (`-ffp-contract=off`), or the last digit can change.
 - Units have to match exactly. There is no temperature with an offset, such as Celsius.
 
@@ -59,5 +61,5 @@ It needs Rust with edition 2024. It was tested with Rust 1.97.
 ```
 cargo run --release --bin blockc -- diagrams/marble.diagram --out build
 cargo test --release                    # needs a C compiler
-cargo run --release --bin study         # needs gcc, clang and Node, about 10 minutes on two cores
+cargo run --release --bin study         # needs gcc, clang, lld, Node and QEMU
 ```

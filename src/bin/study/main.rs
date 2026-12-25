@@ -5,10 +5,10 @@
 
 mod bench;
 mod fuzz;
-mod hosts;
 mod mistakes;
-mod plants;
+mod mutations;
 mod plate;
+mod targets;
 
 use std::fmt::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,7 +17,7 @@ type Study = (&'static str, fn() -> String);
 
 const STUDIES: [Study; 5] = [
     ("fuzz", fuzz::run),
-    ("bugs", plants::run),
+    ("bugs", mutations::run),
     ("mistakes", mistakes::run),
     ("speed", bench::run),
     ("plate", plate::run),
@@ -35,8 +35,7 @@ fn main() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Does the same work for every item, on all processors.
-fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+fn parallel_map<T: Sync, R: Send>(items: &[T], cost: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let mut results: Vec<(usize, R)> = std::thread::scope(|scope| {
@@ -45,7 +44,7 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> 
             loop {
                 let k = next.fetch_add(1, Ordering::Relaxed);
                 let Some(item) = items.get(k) else { return done };
-                done.push((k, work(item)));
+                done.push((k, cost(item)));
             }
         };
         let workers: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
@@ -55,7 +54,6 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> 
     results.into_iter().map(|(_, result)| result).collect()
 }
 
-/// One JSON object from names and values that are already JSON.
 fn object(fields: &[(&str, String)]) -> String {
     let mut text = String::from("{");
     for (k, (name, value)) in fields.iter().enumerate() {

@@ -1,5 +1,5 @@
-//! Builds the generated code with outside tools and runs it: C with gcc and clang, WebAssembly with
-//! Node.
+//! Builds the generated code with real toolchains and runs it: natively, on an emulated Cortex-M4
+//! and in Node.
 
 use std::fmt::Write;
 use std::fs;
@@ -7,18 +7,26 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use blocks::program::{Precision, Program};
-use blocks::trial::Trial;
+use blocks::vectors::TestVectors;
 use blocks::{emit_c, emit_wasm};
 
 pub struct Case {
     pub program: Program,
-    pub trial: Trial,
+    pub vectors: TestVectors,
 }
 
 #[derive(Clone, Copy)]
-pub enum Host {
+pub enum Target {
     C { compiler: &'static str, flags: &'static [&'static str] },
+    Chip,
     Node,
+}
+
+impl Target {
+    /// The M4's FPU is single precision only.
+    pub fn supports(self, case: &Case) -> bool {
+        !matches!(self, Target::Chip) || case.program.precision == Precision::Single
+    }
 }
 
 const STRICT: [&str; 7] = [
@@ -27,33 +35,43 @@ const STRICT: [&str; 7] = [
     "-Wextra",
     "-Werror",
     "-pedantic",
-    // Joining a multiplication and an addition into one step would change the last digit.
+    // A fused multiply-add rounds once instead of twice.
     "-ffp-contract=off",
     "-lm",
 ];
 
-/// The hosts that every random diagram runs on.
-pub const HOSTS: [(&str, Host); 4] = [
-    ("gcc", Host::C { compiler: "gcc", flags: &["-O2"] }),
-    ("clang", Host::C { compiler: "clang", flags: &["-O2"] }),
+pub const CHIP: [&str; 7] = [
+    "--target=thumbv7em-none-eabihf",
+    "-mcpu=cortex-m4",
+    "-Os",
+    "-ffreestanding",
+    "-std=c99",
+    "-ffp-contract=off",
+    "-Ichip/include",
+];
+
+pub const TARGETS: [(&str, Target); 5] = [
+    ("gcc", Target::C { compiler: "gcc", flags: &["-O2"] }),
+    ("clang", Target::C { compiler: "clang", flags: &["-O2"] }),
     (
         "gcc with memory checks",
-        Host::C {
+        Target::C {
             compiler: "gcc",
             flags: &["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
         },
     ),
-    ("WebAssembly", Host::Node),
+    ("WebAssembly", Target::Node),
+    ("clang for a Cortex-M4", Target::Chip),
 ];
 
-/// A folder of its own for each piece of work, which is gone afterward.
-pub struct Workspace(PathBuf);
+/// Removed on drop.
+pub struct TempDir(PathBuf);
 
-impl Workspace {
-    pub fn new(name: &str) -> Workspace {
+impl TempDir {
+    pub fn new(name: &str) -> TempDir {
         let folder = std::env::temp_dir().join(format!("blocks-{}-{name}", std::process::id()));
         fs::create_dir_all(&folder).expect("the temporary folder can be written");
-        Workspace(folder)
+        TempDir(folder)
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -67,7 +85,7 @@ impl Workspace {
     }
 }
 
-impl Drop for Workspace {
+impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
@@ -80,21 +98,32 @@ pub fn execute(command: &mut Command) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// Runs every case on one host. Gives the outputs of each, one row per tick.
-pub fn run(host: Host, cases: &[Case], space: &Workspace) -> Vec<Vec<Vec<f64>>> {
-    let outputs = space.path("outputs.bin");
-    match host {
-        Host::C { compiler, flags } => {
-            let source = space.write("cases.c", c_file(cases));
-            let inputs = space.write("inputs.bin", signals(cases));
-            let program = space.path("cases");
+pub fn run(target: Target, cases: &[&Case], dir: &TempDir) -> Vec<Vec<Vec<f64>>> {
+    let outputs = dir.path("outputs.bin");
+    match target {
+        Target::C { compiler, flags } => {
+            let source = dir.write("cases.c", c_file(cases));
+            let inputs = dir.write("inputs.bin", signals(cases));
+            let program = dir.path("cases");
             let mut build = Command::new(compiler);
             build.arg(source).arg("-o").arg(&program).args(flags).args(STRICT);
             execute(&mut build);
             execute(Command::new(&program).args([&inputs, &outputs]));
         }
-        Host::Node => {
-            let modules = space.write("modules.bin", modules(cases));
+        Target::Chip => {
+            let source = dir.write("cases.c", c_file(cases));
+            dir.write("inputs.bin", signals(cases));
+            let program = dir.path("cases.elf");
+            let mut build = Command::new("clang");
+            build.args(CHIP).args(["-Wall", "-Wextra", "-Werror", "-nostdlib", "-fuse-ld=lld"]);
+            build.args(["-Tchip/memory.ld", "chip/start.c"]).arg(source).arg("-o").arg(&program);
+            execute(&mut build);
+            let mut emulator = Command::new("qemu-system-arm");
+            emulator.args(["-machine", "mps2-an386", "-nographic", "-semihosting", "-kernel"]);
+            execute(emulator.arg(&program).current_dir(dir.path("")));
+        }
+        Target::Node => {
+            let modules = dir.write("modules.bin", modules(cases));
             let script = Path::new("tools/run_modules.mjs");
             execute(Command::new("node").arg(script).args([&modules, &outputs]));
         }
@@ -110,17 +139,17 @@ fn number_bytes(precision: Precision, value: f64) -> Vec<u8> {
     }
 }
 
-/// The tunables and then the inputs of every tick, in the precision of each case.
-fn signals(cases: &[Case]) -> Vec<u8> {
-    let of_case = |case: &Case| {
-        let numbers = case.trial.tunables.iter().chain(case.trial.inputs.iter().flatten());
+/// Layout: tunables, then one row of inputs per tick.
+fn signals(cases: &[&Case]) -> Vec<u8> {
+    let of_case = |case: &&Case| {
+        let numbers = case.vectors.tunables.iter().chain(case.vectors.inputs.iter().flatten());
         let precision = case.program.precision;
         numbers.flat_map(|&value| number_bytes(precision, value)).collect::<Vec<u8>>()
     };
     cases.iter().flat_map(of_case).collect()
 }
 
-fn split_outputs(cases: &[Case], bytes: &[u8]) -> Vec<Vec<Vec<f64>>> {
+fn split_outputs(cases: &[&Case], bytes: &[u8]) -> Vec<Vec<Vec<f64>>> {
     let mut rest = bytes;
     let mut read = |precision: Precision| match precision {
         Precision::Single => {
@@ -137,11 +166,11 @@ fn split_outputs(cases: &[Case], bytes: &[u8]) -> Vec<Vec<Vec<f64>>> {
     let mut row = |case: &Case| {
         (0..case.program.outputs.len()).map(|_| read(case.program.precision)).collect()
     };
-    cases.iter().map(|case| case.trial.inputs.iter().map(|_| row(case)).collect()).collect()
+    cases.iter().map(|case| case.vectors.inputs.iter().map(|_| row(case)).collect()).collect()
 }
 
-/// All cases in one file, because starting a compiler takes longer than compiling a small program.
-fn c_file(cases: &[Case]) -> String {
+/// One translation unit per batch, since starting the compiler dominates.
+fn c_file(cases: &[&Case]) -> String {
     let mut text = String::from("#include <stdio.h>\n#include <stdlib.h>\n");
     let mut calls = String::new();
     for (k, case) in cases.iter().enumerate() {
@@ -152,7 +181,7 @@ fn c_file(cases: &[Case]) -> String {
         text += &code.header;
         text += &code.source.replace(&own_include, "");
         text += "#undef smaller\n#undef larger\n";
-        text += &c_run(&case.program, &code.header, case.trial.inputs.len());
+        text += &c_run(&case.program, &code.header, case.vectors.inputs.len());
         let _ = writeln!(calls, "  run_{name}(in, out);");
     }
     text += "int main(int count, char **files) {\n  if (count != 3) return 1;\n";
@@ -190,8 +219,8 @@ fn c_run(program: &Program, header: &str, ticks: usize) -> String {
     text
 }
 
-/// For each case a line of sizes, its module and its signals.
-fn modules(cases: &[Case]) -> Vec<u8> {
+/// Layout: sizes, module, signals.
+fn modules(cases: &[&Case]) -> Vec<u8> {
     let mut bytes = Vec::new();
     for case in cases {
         let module = emit_wasm::emit(&case.program);
@@ -205,11 +234,11 @@ fn modules(cases: &[Case]) -> Vec<u8> {
             case.program.inputs.len(),
             case.program.tunables.len(),
             case.program.outputs.len(),
-            case.trial.inputs.len(),
+            case.vectors.inputs.len(),
         ];
         sizes.iter().for_each(|&size| bytes.extend((size as u32).to_le_bytes()));
         bytes.extend(module.bytes);
-        bytes.extend(signals(std::slice::from_ref(case)));
+        bytes.extend(signals(&[case]));
     }
     bytes
 }

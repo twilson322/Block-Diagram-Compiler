@@ -1,84 +1,81 @@
-//! The form between a diagram and its code: a list of simple operations, each of which reads the
-//! results of earlier ones.
+//! SSA intermediate representation.
 
 use crate::check::Type;
 use crate::diagram::Range;
 
-/// Points at an earlier operation.
+/// Index into `Program::values`.
 pub type Id = usize;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Op {
-    Number(f64),
-    Truth(bool),
+    Const(f64),
+    Bool(bool),
     Input(usize),
     Tunable(usize),
     State(usize),
     Add(Id, Id),
-    Subtract(Id, Id),
-    Multiply(Id, Id),
-    Divide(Id, Id),
-    /// `a < b ? a : b`, which is `b` if `a` is not a number.
-    Smaller(Id, Id),
-    /// `a > b ? a : b`, which is `b` if `a` is not a number.
-    Larger(Id, Id),
-    Size(Id),
-    RoundDown(Id),
-    Less(Id, Id),
+    Sub(Id, Id),
+    Mul(Id, Id),
+    Div(Id, Id),
+    /// `a < b ? a : b`, so NaN in `a` gives `b`.
+    Min(Id, Id),
+    /// `a > b ? a : b`, so NaN in `a` gives `b`.
+    Max(Id, Id),
+    Abs(Id),
+    Floor(Id),
+    Lt(Id, Id),
     And(Id, Id),
     Or(Id, Id),
     Not(Id),
-    Choose(Id, Id, Id),
+    Select(Id, Id, Id),
 }
 
 impl Op {
     pub fn reads(&self) -> impl Iterator<Item = Id> + use<> {
         let (ids, count) = match *self {
-            Op::Number(_) | Op::Truth(_) | Op::Input(_) | Op::Tunable(_) | Op::State(_) => {
+            Op::Const(_) | Op::Bool(_) | Op::Input(_) | Op::Tunable(_) | Op::State(_) => {
                 ([0; 3], 0)
             }
-            Op::Size(a) | Op::RoundDown(a) | Op::Not(a) => ([a, 0, 0], 1),
-            Op::Choose(a, b, c) => ([a, b, c], 3),
+            Op::Abs(a) | Op::Floor(a) | Op::Not(a) => ([a, 0, 0], 1),
+            Op::Select(a, b, c) => ([a, b, c], 3),
             Op::Add(a, b)
-            | Op::Subtract(a, b)
-            | Op::Multiply(a, b)
-            | Op::Divide(a, b)
-            | Op::Smaller(a, b)
-            | Op::Larger(a, b)
-            | Op::Less(a, b)
+            | Op::Sub(a, b)
+            | Op::Mul(a, b)
+            | Op::Div(a, b)
+            | Op::Min(a, b)
+            | Op::Max(a, b)
+            | Op::Lt(a, b)
             | Op::And(a, b)
             | Op::Or(a, b) => ([a, b, 0], 2),
         };
         ids.into_iter().take(count)
     }
 
-    /// The same operation on other operands.
     pub fn with(self, new: impl Fn(Id) -> Id) -> Op {
         match self {
-            Op::Number(_) | Op::Truth(_) | Op::Input(_) | Op::Tunable(_) | Op::State(_) => self,
+            Op::Const(_) | Op::Bool(_) | Op::Input(_) | Op::Tunable(_) | Op::State(_) => self,
             Op::Add(a, b) => Op::Add(new(a), new(b)),
-            Op::Subtract(a, b) => Op::Subtract(new(a), new(b)),
-            Op::Multiply(a, b) => Op::Multiply(new(a), new(b)),
-            Op::Divide(a, b) => Op::Divide(new(a), new(b)),
-            Op::Smaller(a, b) => Op::Smaller(new(a), new(b)),
-            Op::Larger(a, b) => Op::Larger(new(a), new(b)),
-            Op::Size(a) => Op::Size(new(a)),
-            Op::RoundDown(a) => Op::RoundDown(new(a)),
-            Op::Less(a, b) => Op::Less(new(a), new(b)),
+            Op::Sub(a, b) => Op::Sub(new(a), new(b)),
+            Op::Mul(a, b) => Op::Mul(new(a), new(b)),
+            Op::Div(a, b) => Op::Div(new(a), new(b)),
+            Op::Min(a, b) => Op::Min(new(a), new(b)),
+            Op::Max(a, b) => Op::Max(new(a), new(b)),
+            Op::Abs(a) => Op::Abs(new(a)),
+            Op::Floor(a) => Op::Floor(new(a)),
+            Op::Lt(a, b) => Op::Lt(new(a), new(b)),
             Op::And(a, b) => Op::And(new(a), new(b)),
             Op::Or(a, b) => Op::Or(new(a), new(b)),
             Op::Not(a) => Op::Not(new(a)),
-            Op::Choose(a, b, c) => Op::Choose(new(a), new(b), new(c)),
+            Op::Select(a, b, c) => Op::Select(new(a), new(b), new(c)),
         }
     }
 
-    /// Needs no work and gives the same answer wherever it stands in a tick.
-    pub fn is_free(&self) -> bool {
-        matches!(self, Op::Number(_) | Op::Truth(_) | Op::Input(_) | Op::Tunable(_))
+    pub fn is_leaf(&self) -> bool {
+        matches!(self, Op::Const(_) | Op::Bool(_) | Op::Input(_) | Op::Tunable(_))
     }
 
-    pub fn is_fixed(&self) -> bool {
-        matches!(self, Op::Number(_) | Op::Truth(_))
+    pub fn is_const(&self) -> bool {
+        matches!(self, Op::Const(_) | Op::Bool(_))
     }
 }
 
@@ -87,18 +84,15 @@ pub struct Value {
     pub op: Op,
     pub kind: Type,
     pub every: u32,
-    /// The block that this operation belongs to.
     pub block: usize,
 }
 
-/// A number or a truth that the program remembers from one run of its block to the next.
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     pub name: String,
     pub kind: Type,
     pub every: u32,
     pub start: f64,
-    /// What it becomes at the end of the tick.
     pub next: Id,
     pub block: usize,
 }
@@ -110,8 +104,7 @@ pub enum Precision {
 }
 
 impl Precision {
-    /// The nearest number that this precision can hold. One operation done in double precision and
-    /// rounded this way gives the same bits as the operation done in single precision.
+    /// Computing in f64 and rounding once per op gives the same bits as f32 arithmetic.
     pub fn round(self, value: f64) -> f64 {
         match self {
             Precision::Single => f64::from(value as f32),
@@ -136,18 +129,16 @@ pub struct Program {
     pub inputs: Vec<Port>,
     pub tunables: Vec<Port>,
     pub outputs: Vec<(String, Id)>,
-    /// The name of every block, and the operation that holds its result.
     pub blocks: Vec<(String, Id)>,
 }
 
 impl Program {
-    /// Operations that cost time. Constants and plain reads do not.
-    pub fn work(&self) -> usize {
-        self.values.iter().filter(|value| !value.op.is_free()).count()
+    /// Ops that cost time, so no constants or loads.
+    pub fn cost(&self) -> usize {
+        self.values.iter().filter(|value| !value.op.is_leaf()).count()
     }
 
-    /// Drops every operation and state that no output depends on.
-    pub fn sweep(&mut self) {
+    pub fn remove_dead_code(&mut self) {
         let mut needed = vec![false; self.values.len()];
         let mut kept = vec![false; self.states.len()];
         let mut open: Vec<Id> = self.outputs.iter().map(|(_, id)| *id).collect();

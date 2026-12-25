@@ -1,11 +1,10 @@
-//! Breaks every block down into simple operations.
+//! Lowers blocks to SSA ops.
 
-use crate::check::{Checked, Type};
+use crate::check::{Analysis, Type};
 use crate::diagram::{Block, Diagram, Kind, Range, Setting};
 use crate::program::{Id, Op, Port, Precision, Program, State, Value};
 
-/// Pi in three parts. The first two are short, so multiples of them are exact and the angle that is
-/// left after taking out whole half turns keeps its digits.
+/// Cody-Waite split of pi. The first two parts have trailing zeros, so `k * part` is exact.
 pub fn pi_parts(precision: Precision) -> [f64; 3] {
     match precision {
         Precision::Single => [3.140_625, 9.675_025_939_941_406e-4, 1.509_957_990_978_376_4e-7],
@@ -15,7 +14,7 @@ pub fn pi_parts(precision: Precision) -> [f64; 3] {
     }
 }
 
-/// Taylor series of the sine in odd powers, highest first.
+/// Taylor coefficients, highest power first.
 const SINE_SERIES: [f64; 10] = [
     -8.220_635_246_624_33e-18,
     2.811_457_254_345_520_6e-15,
@@ -29,7 +28,7 @@ const SINE_SERIES: [f64; 10] = [
     1.0,
 ];
 
-/// Single precision has no digits left for the highest three powers.
+/// f32 cannot resolve the top three terms.
 pub fn sine_series(precision: Precision) -> &'static [f64] {
     match precision {
         Precision::Single => &SINE_SERIES[3..],
@@ -37,10 +36,10 @@ pub fn sine_series(precision: Precision) -> &'static [f64] {
     }
 }
 
-pub fn lower(diagram: &Diagram, checked: &Checked, precision: Precision) -> Program {
+pub fn lower(diagram: &Diagram, analysis: &Analysis, precision: Precision) -> Program {
     let mut builder = Builder {
         diagram,
-        checked,
+        analysis,
         values: Vec::new(),
         states: Vec::new(),
         results: vec![usize::MAX; diagram.blocks.len()],
@@ -50,15 +49,15 @@ pub fn lower(diagram: &Diagram, checked: &Checked, precision: Precision) -> Prog
         precision,
     };
     let mut remembering = Vec::new();
-    for &place in &checked.order {
-        builder.block = place;
-        builder.results[place] = builder.block();
-        if !diagram.blocks[place].kind.passes_through() {
-            remembering.push((place, builder.states.len() - 1));
+    for &idx in &analysis.order {
+        builder.block = idx;
+        builder.results[idx] = builder.block();
+        if !diagram.blocks[idx].kind.has_direct_feedthrough() {
+            remembering.push((idx, builder.states.len() - 1));
         }
     }
-    for (place, state) in remembering {
-        builder.block = place;
+    for (idx, state) in remembering {
+        builder.block = idx;
         builder.states[state].next = builder.next_state(state);
     }
     let outputs = diagram
@@ -74,8 +73,8 @@ pub fn lower(diagram: &Diagram, checked: &Checked, precision: Precision) -> Prog
         name: diagram.name.clone(),
         precision,
         blocks: blocks.map(|(block, id)| (block.name.clone(), *id)).collect(),
-        inputs: builder.inputs.iter().map(|&place| port(&diagram.blocks[place])).collect(),
-        tunables: builder.tunables.iter().map(|&place| port(&diagram.blocks[place])).collect(),
+        inputs: builder.inputs.iter().map(|&idx| port(&diagram.blocks[idx])).collect(),
+        tunables: builder.tunables.iter().map(|&idx| port(&diagram.blocks[idx])).collect(),
         outputs,
         values: builder.values,
         states: builder.states,
@@ -93,23 +92,22 @@ fn port(block: &Block) -> Port {
 
 struct Builder<'a> {
     diagram: &'a Diagram,
-    checked: &'a Checked,
+    analysis: &'a Analysis,
     values: Vec<Value>,
     states: Vec<State>,
-    /// The operation that holds the output of each block.
     results: Vec<Id>,
     inputs: Vec<usize>,
     tunables: Vec<usize>,
-    block: usize, // the one being broken down
+    block: usize,
     precision: Precision,
 }
 
 impl Builder<'_> {
     fn push(&mut self, op: Op) -> Id {
         let kind = match op {
-            Op::Truth(_) | Op::Less(..) | Op::And(..) | Op::Or(..) | Op::Not(_) => Type::Truth,
+            Op::Bool(_) | Op::Lt(..) | Op::And(..) | Op::Or(..) | Op::Not(_) => Type::Bool,
             Op::State(state) => self.states[state].kind,
-            Op::Choose(_, a, _) => self.values[a].kind,
+            Op::Select(_, a, _) => self.values[a].kind,
             _ => Type::Number,
         };
         let every = self.diagram.blocks[self.block].every;
@@ -119,7 +117,7 @@ impl Builder<'_> {
 
     fn number(&mut self, value: f64) -> Id {
         let value = self.precision.round(value);
-        self.push(Op::Number(value))
+        self.push(Op::Const(value))
     }
 
     fn remember(&mut self, suffix: &str, start: f64) -> usize {
@@ -140,24 +138,22 @@ impl Builder<'_> {
             return value;
         }
         let scale = self.number(scale);
-        self.push(Op::Multiply(value, scale))
+        self.push(Op::Mul(value, scale))
     }
 
     fn limited(&mut self, value: Id, low: f64, high: f64) -> Id {
         let (low, high) = (self.number(low), self.number(high));
-        let above = self.push(Op::Larger(value, low));
-        self.push(Op::Smaller(above, high))
+        let above = self.push(Op::Max(value, low));
+        self.push(Op::Min(above, high))
     }
 
-    /// Inputs and tunables are held to their range, so what the compiler concludes from the range
-    /// is true for whatever arrives.
+    /// Clamped on entry, which is what makes the interval analysis sound for any input.
     fn outside_value(&mut self, op: Op, range: Range, scale: f64) -> Id {
         let raw = self.push(op);
         let limited = self.limited(raw, range.low, range.high);
         self.scaled(limited, scale)
     }
 
-    /// Joins the inputs from left to right.
     fn chain(
         &mut self,
         inputs: &[Id],
@@ -179,10 +175,10 @@ impl Builder<'_> {
 
     fn block(&mut self) -> Id {
         let block = &self.diagram.blocks[self.block];
-        let input: Vec<Id> = if block.kind.passes_through() {
-            block.inputs.iter().map(|&place| self.results[place]).collect()
+        let input: Vec<Id> = if block.kind.has_direct_feedthrough() {
+            block.inputs.iter().map(|&idx| self.results[idx]).collect()
         } else {
-            Vec::new() // may not be there yet
+            Vec::new() // possibly not lowered yet
         };
         match &block.kind {
             Kind::Input { range, scale, .. } => {
@@ -196,29 +192,29 @@ impl Builder<'_> {
             Kind::Constant(value) => self.number(value.value),
             Kind::Gain(by) => {
                 let by = self.number(by.value);
-                self.push(Op::Multiply(input[0], by))
+                self.push(Op::Mul(input[0], by))
             }
-            Kind::Sum { minus } => self.chain(&input, minus, 0.0, Op::Add, Op::Subtract),
-            Kind::Product { divides } => self.chain(&input, divides, 1.0, Op::Multiply, Op::Divide),
+            Kind::Sum { minus } => self.chain(&input, minus, 0.0, Op::Add, Op::Sub),
+            Kind::Product { divides } => self.chain(&input, divides, 1.0, Op::Mul, Op::Div),
             Kind::Limit { low, high } => self.limited(input[0], low.value, high.value),
-            Kind::Smaller => self.push(Op::Smaller(input[0], input[1])),
-            Kind::Larger => self.push(Op::Larger(input[0], input[1])),
-            Kind::Size => self.push(Op::Size(input[0])),
-            Kind::Sine => self.sine(input[0]),
-            Kind::Cosine => {
+            Kind::Min => self.push(Op::Min(input[0], input[1])),
+            Kind::Max => self.push(Op::Max(input[0], input[1])),
+            Kind::Abs => self.push(Op::Abs(input[0])),
+            Kind::Sin => self.sine(input[0]),
+            Kind::Cos => {
                 let quarter = self.number(std::f64::consts::FRAC_PI_2);
                 let shifted = self.push(Op::Add(input[0], quarter));
                 self.sine(shifted)
             }
-            Kind::Less => self.push(Op::Less(input[0], input[1])),
+            Kind::Less => self.push(Op::Lt(input[0], input[1])),
             Kind::And => self.push(Op::And(input[0], input[1])),
             Kind::Or => self.push(Op::Or(input[0], input[1])),
             Kind::Not => self.push(Op::Not(input[0])),
-            Kind::Switch => self.push(Op::Choose(input[0], input[1], input[2])),
+            Kind::Switch => self.push(Op::Select(input[0], input[1], input[2])),
             Kind::Table { x, y } => self.table(input[0], x, y),
             Kind::Delay { start, .. } | Kind::Integrate { start, .. } => {
                 let state = self.remember("", start.value);
-                self.states[state].kind = self.checked.types[self.block];
+                self.states[state].kind = self.analysis.types[self.block];
                 self.push(Op::State(state))
             }
             Kind::Smooth { time } => self.smooth(input[0], time.value),
@@ -226,22 +222,22 @@ impl Builder<'_> {
                 let state = self.remember("_before", 0.0);
                 self.states[state].next = input[0];
                 let before = self.push(Op::State(state));
-                let change = self.push(Op::Subtract(input[0], before));
+                let change = self.push(Op::Sub(input[0], before));
                 let rate = self.number(1.0 / self.diagram.period(self.block));
-                self.push(Op::Multiply(change, rate))
+                self.push(Op::Mul(change, rate))
             }
         }
     }
 
-    /// Written as a weighted average of old and new, which can never leave the range of its input.
+    /// Convex combination, so the output stays inside the input's range.
     fn smooth(&mut self, input: Id, time: f64) -> Id {
         let period = self.diagram.period(self.block);
         let share = self.precision.round(period / (time + period));
         let state = self.remember("_before", 0.0);
         let before = self.push(Op::State(state));
         let (keep, take) = (self.number(1.0 - share), self.number(share));
-        let old = self.push(Op::Multiply(before, keep));
-        let new = self.push(Op::Multiply(input, take));
+        let old = self.push(Op::Mul(before, keep));
+        let new = self.push(Op::Mul(input, take));
         let result = self.push(Op::Add(old, new));
         self.states[state].next = result;
         result
@@ -254,7 +250,7 @@ impl Builder<'_> {
             return input;
         };
         let period = self.number(self.diagram.period(self.block));
-        let change = self.push(Op::Multiply(input, period));
+        let change = self.push(Op::Mul(input, period));
         let now = self.results[self.block];
         debug_assert_eq!(self.values[now].op, Op::State(state));
         let next = self.push(Op::Add(now, change));
@@ -264,36 +260,35 @@ impl Builder<'_> {
         }
     }
 
-    /// The same few operations on every machine, because the sine of the C library differs from one
-    /// computer to the next.
+    /// Not libm's sine, which differs between platforms in the last bit.
     fn sine(&mut self, angle: Id) -> Id {
         let per_half_turn = self.number(std::f64::consts::FRAC_1_PI);
-        let scaled = self.push(Op::Multiply(angle, per_half_turn));
+        let scaled = self.push(Op::Mul(angle, per_half_turn));
         let half = self.number(0.5);
         let shifted = self.push(Op::Add(scaled, half));
-        let half_turns = self.push(Op::RoundDown(shifted));
+        let half_turns = self.push(Op::Floor(shifted));
         let mut rest = angle;
         for part in pi_parts(self.precision) {
             let part = self.number(part);
-            let turned = self.push(Op::Multiply(half_turns, part));
-            rest = self.push(Op::Subtract(rest, turned));
+            let turned = self.push(Op::Mul(half_turns, part));
+            rest = self.push(Op::Sub(rest, turned));
         }
-        let square = self.push(Op::Multiply(rest, rest));
+        let square = self.push(Op::Mul(rest, rest));
         let factors = sine_series(self.precision);
         let mut series = self.number(factors[0]);
         for factor in &factors[1..] {
             let factor = self.number(*factor);
-            let higher = self.push(Op::Multiply(series, square));
+            let higher = self.push(Op::Mul(series, square));
             series = self.push(Op::Add(higher, factor));
         }
-        let up = self.push(Op::Multiply(series, rest));
-        // The sine points the other way after an odd number of half turns.
-        let halved = self.push(Op::Multiply(half_turns, half));
-        let whole = self.push(Op::RoundDown(halved));
-        let odd = self.push(Op::Less(whole, halved));
+        let up = self.push(Op::Mul(series, rest));
+        // sin(x + pi) = -sin(x)
+        let halved = self.push(Op::Mul(half_turns, half));
+        let whole = self.push(Op::Floor(halved));
+        let odd = self.push(Op::Lt(whole, halved));
         let zero = self.number(0.0);
-        let down = self.push(Op::Subtract(zero, up));
-        self.push(Op::Choose(odd, down, up))
+        let down = self.push(Op::Sub(zero, up));
+        self.push(Op::Select(odd, down, up))
     }
 
     fn table(&mut self, input: Id, x: &[Setting], y: &[Setting]) -> Id {
@@ -304,15 +299,15 @@ impl Builder<'_> {
             let slope = (y[k + 1].value - y[k].value) / (x[k + 1].value - x[k].value);
             let (from, slope, height) =
                 (self.number(x[k].value), self.number(slope), self.number(y[k].value));
-            let along = self.push(Op::Subtract(inside, from));
-            let rise = self.push(Op::Multiply(along, slope));
+            let along = self.push(Op::Sub(inside, from));
+            let rise = self.push(Op::Mul(along, slope));
             let line = self.push(Op::Add(rise, height));
             result = Some(match result {
                 None => line,
                 Some(later) => {
                     let end = self.number(x[k + 1].value);
-                    let here = self.push(Op::Less(inside, end));
-                    self.push(Op::Choose(here, line, later))
+                    let here = self.push(Op::Lt(inside, end));
+                    self.push(Op::Select(here, line, later))
                 }
             });
         }
@@ -321,5 +316,5 @@ impl Builder<'_> {
 }
 
 fn place_in(list: &[usize], block: usize) -> usize {
-    list.iter().position(|&place| place == block).expect("every port is in its list")
+    list.iter().position(|&idx| idx == block).expect("every port is in its list")
 }

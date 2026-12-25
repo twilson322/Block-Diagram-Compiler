@@ -1,5 +1,4 @@
-//! Physical units. A unit is a product of powers of six base units, so two signals can be compared
-//! whatever names their units were written with.
+//! SI units as exponent vectors over kg, m, s, A, K, rad.
 
 use std::fmt;
 
@@ -8,7 +7,7 @@ const BASES: [&str; 6] = ["kg", "m", "s", "A", "K", "rad"];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Unit([i8; 6]);
 
-/// Every name that may appear between brackets: its size in base units, and their powers.
+/// Name, scale to SI, exponents.
 const NAMES: [(&str, f64, [i8; 6]); 22] = [
     ("1", 1.0, [0, 0, 0, 0, 0, 0]),
     ("kg", 1.0, [1, 0, 0, 0, 0, 0]),
@@ -47,12 +46,11 @@ impl Unit {
         Unit(std::array::from_fn(|k| self.0[k].saturating_sub(other.0[k])))
     }
 
-    /// How many base units are multiplied and divided in total.
     pub fn degree(self) -> u32 {
         self.0.iter().map(|power| u32::from(power.unsigned_abs())).sum()
     }
 
-    /// Reads a unit such as `N*m/rad` or `m/s^2`, and how many base units it stands for.
+    /// Parses e.g. `N*m/rad` into its scale and unit.
     pub fn parse(text: &str) -> Result<(f64, Unit), String> {
         let mut size = 1.0;
         let mut unit = Unit::NONE;

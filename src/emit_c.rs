@@ -1,20 +1,20 @@
-//! Writes a program as C99 that a person can read, with the names from the diagram.
+//! C99 backend.
 
 use std::collections::HashSet;
 
 use crate::check::Type;
-use crate::plan::{Group, Plan};
 use crate::program::{Id, Op, Port, Precision, Program, Value};
+use crate::schedule::{Group, Schedule};
 
 pub struct Code {
     pub header: String,
     pub source: String,
-    /// For each line of the source, the block it came from.
+    /// Source line -> block, for highlighting on the project page.
     pub blocks: Vec<Option<usize>>,
 }
 
 pub fn emit(program: &Program) -> Code {
-    let writer = Writer::new(program);
+    let writer = Emitter::new(program);
     let header = writer.header();
     let mut lines = writer.preamble();
     lines.extend(writer.start());
@@ -33,36 +33,35 @@ fn plain(text: impl Into<String>) -> Line {
     Line { text: text.into(), block: None }
 }
 
-/// How tightly an expression holds together, from loose to tight.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Strength {
-    Choice,
+enum Precedence {
+    Ternary,
     Or,
     And,
     Compare,
     Add,
     Multiply,
-    Sign,
-    Whole,
+    Unary,
+    Primary,
 }
 
-struct Writer<'a> {
+struct Emitter<'a> {
     program: &'a Program,
-    plan: Plan,
+    schedule: Schedule,
     names: Vec<String>,
-    /// Values that are written inside the one expression that reads them.
+    /// Values with a single use, emitted in place.
     inside: Vec<bool>,
 }
 
-/// The most operations in one expression, so lines stay readable.
+/// Longer expressions are split for readability.
 const LONGEST: usize = 4;
 
-impl<'a> Writer<'a> {
+impl<'a> Emitter<'a> {
     fn new(program: &'a Program) -> Self {
-        let plan = Plan::of(program);
+        let schedule = Schedule::of(program);
         let names = names(program);
-        let inside = inside(program, &plan);
-        Writer { program, plan, names, inside }
+        let inside = inside(program, &schedule);
+        Emitter { program, schedule, names, inside }
     }
 
     fn number_type(&self) -> &'static str {
@@ -73,7 +72,7 @@ impl<'a> Writer<'a> {
     }
 
     fn type_name(&self, kind: Type) -> &'static str {
-        if kind == Type::Truth { "bool" } else { self.number_type() }
+        if kind == Type::Bool { "bool" } else { self.number_type() }
     }
 
     fn math(&self, function: &str) -> String {
@@ -83,8 +82,8 @@ impl<'a> Writer<'a> {
 
     fn has_state(&self) -> bool {
         !(self.program.states.is_empty()
-            && self.plan.held.is_empty()
-            && self.plan.counters.is_empty())
+            && self.schedule.held.is_empty()
+            && self.schedule.counters.is_empty())
     }
 
     fn parameters(&self, for_step: bool) -> String {
@@ -117,11 +116,12 @@ impl<'a> Writer<'a> {
         for field in &self.program.states {
             state.push(format!("{} {}", self.type_name(field.kind), field.name));
         }
-        for &id in &self.plan.held {
+        for &id in &self.schedule.held {
             let kind = self.type_name(self.program.values[id].kind);
             state.push(format!("{kind} held_{}", self.names[id]));
         }
-        state.extend(self.plan.counters.iter().map(|every| format!("unsigned tick_of_{every}")));
+        state
+            .extend(self.schedule.counters.iter().map(|every| format!("unsigned tick_of_{every}")));
         let outputs: Vec<String> =
             self.program.outputs.iter().map(|(port, _)| format!("{number} {port}")).collect();
         let mut text = format!("#ifndef {guard}\n#define {guard}\n\n");
@@ -146,17 +146,17 @@ impl<'a> Writer<'a> {
     fn preamble(&self) -> Vec<Line> {
         let uses = |wanted: fn(&Op) -> bool| self.program.values.iter().any(|v| wanted(&v.op));
         let mut lines = vec![plain(format!("#include \"{}.h\"", self.program.name)), plain("")];
-        let odd = |op: &Op| matches!(op, Op::Number(value) if !value.is_finite());
-        if uses(|op| matches!(op, Op::Size(_) | Op::RoundDown(_))) || uses(odd) {
+        let odd = |op: &Op| matches!(op, Op::Const(value) if !value.is_finite());
+        if uses(|op| matches!(op, Op::Abs(_) | Op::Floor(_))) || uses(odd) {
             lines.extend([plain("#include <math.h>"), plain("")]);
         }
-        if self.program.values.iter().any(|value| value.kind == Type::Truth) {
+        if self.program.values.iter().any(|value| value.kind == Type::Bool) {
             lines.extend([plain("#include <stdbool.h>"), plain("")]);
         }
         let number = self.number_type();
         for (name, sign, used) in [
-            ("smaller", "<", uses(|op| matches!(op, Op::Smaller(..)))),
-            ("larger", ">", uses(|op| matches!(op, Op::Larger(..)))),
+            ("smaller", "<", uses(|op| matches!(op, Op::Min(..)))),
+            ("larger", ">", uses(|op| matches!(op, Op::Max(..)))),
         ] {
             if used {
                 lines.push(plain(format!("static {number} {name}({number} a, {number} b) {{")));
@@ -176,19 +176,19 @@ impl<'a> Writer<'a> {
         for state in &self.program.states {
             let start = match state.kind {
                 Type::Number => self.literal(state.start),
-                Type::Truth => (state.start != 0.0).to_string(),
+                Type::Bool => (state.start != 0.0).to_string(),
             };
             let text = format!("  state->{} = {start};", state.name);
             lines.push(Line { text, block: Some(state.block) });
         }
-        for &id in &self.plan.held {
+        for &id in &self.schedule.held {
             let zero = match self.program.values[id].kind {
                 Type::Number => self.literal(0.0),
-                Type::Truth => "0".into(),
+                Type::Bool => "0".into(),
             };
             lines.push(plain(format!("  state->held_{} = {zero};", self.names[id])));
         }
-        for every in &self.plan.counters {
+        for every in &self.schedule.counters {
             lines.push(plain(format!("  state->tick_of_{every} = 0;")));
         }
         lines.push(plain("}"));
@@ -212,7 +212,7 @@ impl<'a> Writer<'a> {
                 lines.push(plain(format!("  (void)({name});")));
             }
         }
-        for group in &self.plan.groups {
+        for group in &self.schedule.groups {
             if group.every == 1 {
                 self.group(group, "  ", &mut lines);
             } else {
@@ -221,7 +221,7 @@ impl<'a> Writer<'a> {
                 lines.push(plain("  }"));
             }
         }
-        for every in &self.plan.counters {
+        for every in &self.schedule.counters {
             let tick = format!("state->tick_of_{every}");
             lines.push(plain(format!("  {tick} = {tick} == {} ? 0 : {tick} + 1;", every - 1)));
         }
@@ -237,7 +237,7 @@ impl<'a> Writer<'a> {
             let Value { kind, op, block, .. } = self.program.values[id];
             let (name, right) = (&self.names[id], self.expression(op, group).0);
             push(format!("const {} {name} = {right};", self.type_name(kind)), block);
-            if self.plan.holds(id) {
+            if self.schedule.holds(id) {
                 push(format!("state->held_{name} = {name};"), block);
             }
         }
@@ -247,7 +247,7 @@ impl<'a> Writer<'a> {
                 push(format!("outputs->{name} = {};", self.read(*id, group).0), block);
             }
         }
-        for &state in &group.renews {
+        for &state in &group.updates {
             let state = &self.program.states[state];
             push(
                 format!("state->{} = {};", state.name, self.read(state.next, group).0),
@@ -256,59 +256,57 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// How a value is written where it is used.
-    fn read(&self, id: Id, group: &Group) -> (String, Strength) {
+    fn read(&self, id: Id, group: &Group) -> (String, Precedence) {
         let op = self.program.values[id].op;
-        if op.is_free() || self.inside[id] {
+        if op.is_leaf() || self.inside[id] {
             self.expression(op, group)
-        } else if self.plan.holds(id) && group.values.binary_search(&id).is_err() {
-            (format!("state->held_{}", self.names[id]), Strength::Whole)
+        } else if self.schedule.holds(id) && group.values.binary_search(&id).is_err() {
+            (format!("state->held_{}", self.names[id]), Precedence::Primary)
         } else {
-            (self.names[id].clone(), Strength::Whole)
+            (self.names[id].clone(), Precedence::Primary)
         }
     }
 
-    fn expression(&self, op: Op, group: &Group) -> (String, Strength) {
-        let at_least = |id: Id, strength: Strength| {
+    fn expression(&self, op: Op, group: &Group) -> (String, Precedence) {
+        let at_least = |id: Id, strength: Precedence| {
             let (text, own) = self.read(id, group);
             if own >= strength { text } else { format!("({text})") }
         };
-        // C reads equal operators from left to right, so only the right side needs its brackets.
-        let between = |a: Id, sign: &str, b: Id, own: Strength, next: Strength| {
+        // Binary operators are left associative, so only the right operand needs parentheses.
+        let between = |a: Id, sign: &str, b: Id, own: Precedence, next: Precedence| {
             (format!("{} {sign} {}", at_least(a, own), at_least(b, next)), own)
         };
         let call = |name: &str, ids: &[Id]| {
             let ids: Vec<String> = ids.iter().map(|&id| self.read(id, group).0).collect();
-            (format!("{name}({})", ids.join(", ")), Strength::Whole)
+            (format!("{name}({})", ids.join(", ")), Precedence::Primary)
         };
-        use Strength::{Add, And, Choice, Compare, Multiply, Or, Sign, Whole};
+        use Precedence::{Add, And, Compare, Multiply, Or, Primary, Ternary, Unary};
         match op {
-            Op::Number(value) if value.is_sign_negative() => (self.literal(value), Sign),
-            Op::Number(value) => (self.literal(value), Whole),
-            Op::Truth(value) => (value.to_string(), Whole),
-            Op::Input(k) => (format!("inputs->{}", self.program.inputs[k].name), Whole),
-            Op::Tunable(k) => (format!("tunables->{}", self.program.tunables[k].name), Whole),
-            Op::State(k) => (format!("state->{}", self.program.states[k].name), Whole),
+            Op::Const(value) if value.is_sign_negative() => (self.literal(value), Unary),
+            Op::Const(value) => (self.literal(value), Primary),
+            Op::Bool(value) => (value.to_string(), Primary),
+            Op::Input(k) => (format!("inputs->{}", self.program.inputs[k].name), Primary),
+            Op::Tunable(k) => (format!("tunables->{}", self.program.tunables[k].name), Primary),
+            Op::State(k) => (format!("state->{}", self.program.states[k].name), Primary),
             Op::Add(a, b) => between(a, "+", b, Add, Multiply),
-            Op::Subtract(a, b) => between(a, "-", b, Add, Multiply),
-            Op::Multiply(a, b) => between(a, "*", b, Multiply, Sign),
-            Op::Divide(a, b) => between(a, "/", b, Multiply, Sign),
-            Op::Smaller(a, b) => call("smaller", &[a, b]),
-            Op::Larger(a, b) => call("larger", &[a, b]),
-            Op::Size(a) => call(&self.math("fabs"), &[a]),
-            Op::RoundDown(a) => call(&self.math("floor"), &[a]),
-            Op::Less(a, b) => between(a, "<", b, Add, Add).with(Compare),
+            Op::Sub(a, b) => between(a, "-", b, Add, Multiply),
+            Op::Mul(a, b) => between(a, "*", b, Multiply, Unary),
+            Op::Div(a, b) => between(a, "/", b, Multiply, Unary),
+            Op::Min(a, b) => call("smaller", &[a, b]),
+            Op::Max(a, b) => call("larger", &[a, b]),
+            Op::Abs(a) => call(&self.math("fabs"), &[a]),
+            Op::Floor(a) => call(&self.math("floor"), &[a]),
+            Op::Lt(a, b) => between(a, "<", b, Add, Add).with(Compare),
             Op::And(a, b) => between(a, "&&", b, And, Compare),
             Op::Or(a, b) => between(a, "||", b, Compare, Compare).with(Or),
-            Op::Not(a) => (format!("!{}", at_least(a, Whole)), Sign),
-            Op::Choose(when, a, b) => {
+            Op::Not(a) => (format!("!{}", at_least(a, Primary)), Unary),
+            Op::Select(when, a, b) => {
                 let [when, a, b] = [when, a, b].map(|id| at_least(id, Or));
-                (format!("{when} ? {a} : {b}"), Choice)
+                (format!("{when} ? {a} : {b}"), Ternary)
             }
         }
     }
 
-    /// The shortest text that reads back as the same number.
     fn literal(&self, value: f64) -> String {
         match self.program.precision {
             _ if value.is_nan() => "NAN".into(),
@@ -326,16 +324,16 @@ impl<'a> Writer<'a> {
 }
 
 trait With {
-    fn with(self, strength: Strength) -> Self;
+    fn with(self, strength: Precedence) -> Self;
 }
 
-impl With for (String, Strength) {
-    fn with(self, strength: Strength) -> Self {
+impl With for (String, Precedence) {
+    fn with(self, strength: Precedence) -> Self {
         (self.0, strength)
     }
 }
 
-/// The result of a block takes the block's name. Its other operations get a number behind it.
+/// Block results keep the block's name, intermediates get a numeric suffix.
 fn names(program: &Program) -> Vec<String> {
     let mut names: Vec<Option<String>> = vec![None; program.values.len()];
     let mut taken: HashSet<String> = program.blocks.iter().map(|(name, _)| name.clone()).collect();
@@ -344,7 +342,7 @@ fn names(program: &Program) -> Vec<String> {
     }
     let mut last: Vec<usize> = Vec::new();
     for (id, value) in program.values.iter().enumerate() {
-        if names[id].is_some() || value.op.is_free() {
+        if names[id].is_some() || value.op.is_leaf() {
             continue;
         }
         last.resize(last.len().max(value.block + 1), 1);
@@ -363,14 +361,14 @@ fn block_name(program: &Program, block: usize) -> &str {
     program.blocks.iter().find(|(_, id)| own(id)).map_or("part", |(name, _)| name)
 }
 
-fn inside(program: &Program, plan: &Plan) -> Vec<bool> {
+fn inside(program: &Program, schedule: &Schedule) -> Vec<bool> {
     let mut readers = vec![0; program.values.len()];
     let mut together = vec![true; program.values.len()];
     for (id, value) in program.values.iter().enumerate() {
         for read in value.op.reads() {
             readers[read] += 1;
             together[read] &=
-                !plan.holds(read) && program.values[id].every == program.values[read].every;
+                !schedule.holds(read) && program.values[id].every == program.values[read].every;
         }
     }
     let results = program.blocks.iter().chain(&program.outputs).map(|(_, id)| *id);
@@ -380,7 +378,7 @@ fn inside(program: &Program, plan: &Plan) -> Vec<bool> {
     let mut length = vec![0; program.values.len()];
     let mut inside = vec![false; program.values.len()];
     for (id, value) in program.values.iter().enumerate() {
-        if value.op.is_free() {
+        if value.op.is_leaf() {
             continue;
         }
         length[id] =

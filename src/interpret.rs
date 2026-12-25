@@ -1,5 +1,5 @@
-//! Runs a diagram directly, one block at a time. It shares no code with the compiler, not even the
-//! order of the blocks, so both have to be right for their results to agree.
+//! Reference interpreter for the differential tests. It deliberately walks the diagram itself and
+//! shares no lowering or scheduling with the compiler.
 
 use crate::diagram::{Diagram, Kind, Output, Setting};
 use crate::lower::{pi_parts, sine_series};
@@ -8,7 +8,6 @@ use crate::program::Precision;
 pub struct Interpreter<'a> {
     diagram: &'a Diagram,
     precision: Precision,
-    /// The last output of each block. Truths are 0 or 1.
     outputs: Vec<f64>,
     memory: Vec<f64>,
     tick: u64,
@@ -34,16 +33,15 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    /// One tick. The tunables come in the order of the diagram, like the inputs.
     pub fn step(&mut self, inputs: &[f64], tunables: &[f64]) -> Vec<f64> {
-        for (place, &value) in self.diagram.inputs().zip(inputs) {
-            self.outputs[place] = value;
+        for (idx, &value) in self.diagram.inputs().zip(inputs) {
+            self.outputs[idx] = value;
         }
-        for (place, &value) in self.diagram.tunables().zip(tunables) {
-            self.outputs[place] = value;
+        for (idx, &value) in self.diagram.tunables().zip(tunables) {
+            self.outputs[idx] = value;
         }
         self.done.fill(false);
-        (0..self.diagram.blocks.len()).for_each(|place| self.finish(place));
+        (0..self.diagram.blocks.len()).for_each(|idx| self.evaluate(idx));
         self.remember();
         self.tick += 1;
         let read = |output: &Output| {
@@ -65,32 +63,31 @@ impl<'a> Interpreter<'a> {
         self.precision.round(value)
     }
 
-    fn runs_now(&self, place: usize) -> bool {
-        self.tick.is_multiple_of(u64::from(self.diagram.blocks[place].every))
+    fn runs_now(&self, idx: usize) -> bool {
+        self.tick.is_multiple_of(u64::from(self.diagram.blocks[idx].every))
     }
 
-    /// Finishes everything that a block reads, and then the block itself.
-    fn finish(&mut self, place: usize) {
-        if std::mem::replace(&mut self.done[place], true) || !self.runs_now(place) {
+    fn evaluate(&mut self, idx: usize) {
+        if std::mem::replace(&mut self.done[idx], true) || !self.runs_now(idx) {
             return;
         }
         let diagram = self.diagram;
-        let block = &diagram.blocks[place];
-        if !block.kind.passes_through() {
-            self.outputs[place] = self.memory[place];
+        let block = &diagram.blocks[idx];
+        if !block.kind.has_direct_feedthrough() {
+            self.outputs[idx] = self.memory[idx];
             return;
         }
-        block.inputs.iter().for_each(|&input| self.finish(input));
+        block.inputs.iter().for_each(|&input| self.evaluate(input));
         let inputs: Vec<f64> = block.inputs.iter().map(|&input| self.outputs[input]).collect();
-        self.outputs[place] = self.result(place, &block.kind, &inputs);
+        self.outputs[idx] = self.result(idx, &block.kind, &inputs);
     }
 
-    fn result(&mut self, place: usize, kind: &Kind, u: &[f64]) -> f64 {
+    fn result(&mut self, idx: usize, kind: &Kind, u: &[f64]) -> f64 {
         let r = |value: f64| self.precision.round(value);
         let truth = |value: bool| f64::from(u8::from(value));
         match kind {
             Kind::Input { range, scale, .. } | Kind::Tunable { range, scale, .. } => {
-                let held = clamp(self.outputs[place], r(range.low), r(range.high));
+                let held = clamp(self.outputs[idx], r(range.low), r(range.high));
                 if *scale == 1.0 { held } else { r(held * r(*scale)) }
             }
             Kind::Constant(value) => r(value.value),
@@ -108,23 +105,23 @@ impl<'a> Interpreter<'a> {
                 })
             }
             Kind::Limit { low, high } => clamp(u[0], r(low.value), r(high.value)),
-            Kind::Smaller => {
+            Kind::Min => {
                 if u[0] < u[1] {
                     u[0]
                 } else {
                     u[1]
                 }
             }
-            Kind::Larger => {
+            Kind::Max => {
                 if u[0] > u[1] {
                     u[0]
                 } else {
                     u[1]
                 }
             }
-            Kind::Size => u[0].abs(),
-            Kind::Sine => sine(u[0], self.precision),
-            Kind::Cosine => sine(r(u[0] + r(std::f64::consts::FRAC_PI_2)), self.precision),
+            Kind::Abs => u[0].abs(),
+            Kind::Sin => sine(u[0], self.precision),
+            Kind::Cos => sine(r(u[0] + r(std::f64::consts::FRAC_PI_2)), self.precision),
             Kind::Less => truth(u[0] < u[1]),
             Kind::And => truth(u[0] == 1.0 && u[1] == 1.0),
             Kind::Or => truth(u[0] == 1.0 || u[1] == 1.0),
@@ -138,11 +135,11 @@ impl<'a> Interpreter<'a> {
             }
             Kind::Table { x, y } => table(u[0], x, y, self.precision),
             Kind::Smooth { time } => {
-                let period = self.diagram.period(place);
+                let period = self.diagram.period(idx);
                 let share = r(period / (time.value + period));
-                r(r(self.memory[place] * r(1.0 - share)) + r(u[0] * share))
+                r(r(self.memory[idx] * r(1.0 - share)) + r(u[0] * share))
             }
-            Kind::Slope => r(r(u[0] - self.memory[place]) * r(1.0 / self.diagram.period(place))),
+            Kind::Slope => r(r(u[0] - self.memory[idx]) * r(1.0 / self.diagram.period(idx))),
             Kind::Delay { .. } | Kind::Integrate { .. } => {
                 unreachable!("these give out what they remember")
             }
@@ -150,20 +147,20 @@ impl<'a> Interpreter<'a> {
     }
 
     fn remember(&mut self) {
-        for (place, block) in self.diagram.blocks.iter().enumerate() {
-            if !self.runs_now(place) {
+        for (idx, block) in self.diagram.blocks.iter().enumerate() {
+            if !self.runs_now(idx) {
                 continue;
             }
             match &block.kind {
                 Kind::Delay { .. } | Kind::Slope => {
-                    self.memory[place] = self.outputs[block.inputs[0]];
+                    self.memory[idx] = self.outputs[block.inputs[0]];
                 }
-                Kind::Smooth { .. } => self.memory[place] = self.outputs[place],
+                Kind::Smooth { .. } => self.memory[idx] = self.outputs[idx],
                 Kind::Integrate { limits, .. } => {
-                    let period = self.round(self.diagram.period(place));
+                    let period = self.round(self.diagram.period(idx));
                     let change = self.round(self.outputs[block.inputs[0]] * period);
-                    let next = self.round(self.memory[place] + change);
-                    self.memory[place] = match limits {
+                    let next = self.round(self.memory[idx] + change);
+                    self.memory[idx] = match limits {
                         Some([low, high]) => {
                             clamp(next, self.round(low.value), self.round(high.value))
                         }
@@ -176,7 +173,7 @@ impl<'a> Interpreter<'a> {
     }
 }
 
-/// Something that is not a number becomes the lower limit.
+/// NaN clamps to `low`, same as the generated code.
 fn clamp(value: f64, low: f64, high: f64) -> f64 {
     let above = if value > low { value } else { low };
     if above < high { above } else { high }

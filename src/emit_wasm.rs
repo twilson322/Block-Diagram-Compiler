@@ -1,9 +1,8 @@
-//! Writes a program as a WebAssembly module, which browsers and other hosts can run directly.
-//! The module exports `memory`, `start` and `step`. Every number in memory takes 8 bytes.
+//! WebAssembly backend. Exports `memory`, `start` and `step`, every slot in memory is 8 bytes.
 
 use crate::check::Type;
-use crate::plan::{Group, Plan};
 use crate::program::{Id, Op, Precision, Program};
+use crate::schedule::{Group, Schedule};
 
 pub struct Module {
     pub bytes: Vec<u8>,
@@ -34,7 +33,6 @@ const I32_ADD: u8 = 0x6A;
 const I32_AND: u8 = 0x71;
 const I32_OR: u8 = 0x72;
 
-/// The codes that differ between the two precisions.
 struct Codes {
     kind: u8,
     load: u8,
@@ -80,7 +78,7 @@ const DOUBLE: Codes = Codes {
 };
 
 pub fn emit(program: &Program) -> Module {
-    let writer = Writer::new(program);
+    let writer = Emitter::new(program);
     let locals = writer.local_kinds();
     let functions = [function(&[], &writer.start()), function(&locals, &writer.step())];
     let mut bytes = b"\0asm\x01\0\0\0".to_vec();
@@ -140,9 +138,9 @@ fn function(locals: &[u8], code: &[u8]) -> Vec<u8> {
     out
 }
 
-struct Writer<'a> {
+struct Emitter<'a> {
     program: &'a Program,
-    plan: Plan,
+    schedule: Schedule,
     codes: Codes,
     inputs: usize,
     tunables: usize,
@@ -151,13 +149,12 @@ struct Writer<'a> {
     held: usize,
     counters: usize,
     end: usize,
-    /// The local that holds each value.
     locals: Vec<usize>,
 }
 
-impl<'a> Writer<'a> {
+impl<'a> Emitter<'a> {
     fn new(program: &'a Program) -> Self {
-        let plan = Plan::of(program);
+        let schedule = Schedule::of(program);
         let mut end = 0;
         let mut reserve = |count: usize| {
             let start = end;
@@ -169,31 +166,31 @@ impl<'a> Writer<'a> {
             .values
             .iter()
             .map(|value| {
-                next += usize::from(!value.op.is_free());
+                next += usize::from(!value.op.is_leaf());
                 next.wrapping_sub(1)
             })
             .collect();
-        Writer {
+        Emitter {
             codes: if program.precision == Precision::Single { SINGLE } else { DOUBLE },
             inputs: reserve(program.inputs.len()),
             tunables: reserve(program.tunables.len()),
             outputs: reserve(program.outputs.len()),
             states: reserve(program.states.len()),
-            held: reserve(plan.held.len()),
-            counters: reserve(plan.counters.len()),
+            held: reserve(schedule.held.len()),
+            counters: reserve(schedule.counters.len()),
             end,
             program,
-            plan,
+            schedule,
             locals,
         }
     }
 
     fn code_of(&self, kind: Type) -> u8 {
-        if kind == Type::Truth { I32 } else { self.codes.kind }
+        if kind == Type::Bool { I32 } else { self.codes.kind }
     }
 
     fn local_kinds(&self) -> Vec<u8> {
-        let values = self.program.values.iter().filter(|value| !value.op.is_free());
+        let values = self.program.values.iter().filter(|value| !value.op.is_leaf());
         values.map(|value| self.code_of(value.kind)).collect()
     }
 
@@ -206,17 +203,17 @@ impl<'a> Writer<'a> {
             let address = self.states + k * SLOT;
             match state.kind {
                 Type::Number => self.set_number(&mut out, address, state.start),
-                Type::Truth => set_whole(&mut out, address, i64::from(state.start != 0.0)),
+                Type::Bool => set_whole(&mut out, address, i64::from(state.start != 0.0)),
             }
         }
-        for (k, &id) in self.plan.held.iter().enumerate() {
+        for (k, &id) in self.schedule.held.iter().enumerate() {
             let address = self.held + k * SLOT;
             match self.program.values[id].kind {
                 Type::Number => self.set_number(&mut out, address, 0.0),
-                Type::Truth => set_whole(&mut out, address, 0),
+                Type::Bool => set_whole(&mut out, address, 0),
             }
         }
-        for k in 0..self.plan.counters.len() {
+        for k in 0..self.schedule.counters.len() {
             set_whole(&mut out, self.counters + k * SLOT, 0);
         }
         out
@@ -224,36 +221,35 @@ impl<'a> Writer<'a> {
 
     fn step(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        for group in &self.plan.groups {
+        for group in &self.schedule.groups {
             if group.every == 1 {
                 self.group(&mut out, group);
             } else {
-                self.load(&mut out, self.counter(group.every), Type::Truth);
+                self.load(&mut out, self.counter(group.every), Type::Bool);
                 out.extend([I32_IS_ZERO, IF, BLOCK_WITHOUT_RESULT]);
                 self.group(&mut out, group);
                 out.push(END);
             }
         }
-        for &every in &self.plan.counters {
+        for &every in &self.schedule.counters {
             self.count(&mut out, every);
         }
         out
     }
 
     fn counter(&self, every: u32) -> usize {
-        let place = self.plan.counters.iter().position(|&counter| counter == every);
-        self.counters + place.expect("every slow rate has a counter") * SLOT
+        let idx = self.schedule.counters.iter().position(|&counter| counter == every);
+        self.counters + idx.expect("every slow rate has a counter") * SLOT
     }
 
-    /// Adds one, or starts over after the last tick of the round.
     fn count(&self, out: &mut Vec<u8>, every: u32) {
         let address = self.counter(every);
         whole(out, 0);
         whole(out, 0);
-        self.load(out, address, Type::Truth);
+        self.load(out, address, Type::Bool);
         whole(out, 1);
         out.push(I32_ADD);
-        self.load(out, address, Type::Truth);
+        self.load(out, address, Type::Bool);
         whole(out, i64::from(every) - 1);
         out.extend([I32_EQUAL, SELECT]);
         access(out, I32_STORE, address);
@@ -264,8 +260,8 @@ impl<'a> Writer<'a> {
             self.compute(out, self.program.values[id].op, group);
             out.push(LOCAL_SET);
             unsigned(out, self.locals[id]);
-            if let Ok(place) = self.plan.held.binary_search(&id) {
-                self.store(out, self.held + place * SLOT, id, group);
+            if let Ok(idx) = self.schedule.held.binary_search(&id) {
+                self.store(out, self.held + idx * SLOT, id, group);
             }
         }
         if group.writes_outputs {
@@ -273,7 +269,7 @@ impl<'a> Writer<'a> {
                 self.store(out, self.outputs + k * SLOT, *id, group);
             }
         }
-        for &state in &group.renews {
+        for &state in &group.updates {
             self.store(out, self.states + state * SLOT, self.program.states[state].next, group);
         }
     }
@@ -284,16 +280,15 @@ impl<'a> Writer<'a> {
             Op::State(k) => {
                 return self.load(out, self.states + k * SLOT, self.program.states[k].kind);
             }
-            // The test is written out because WebAssembly's own minimum treats odd values
-            // differently.
-            Op::Smaller(a, b) | Op::Larger(a, b) => {
+            // Not f64.min/f64.max, their NaN and -0 rules differ from the C code.
+            Op::Min(a, b) | Op::Max(a, b) => {
                 for id in [a, b, a, b] {
                     self.read(out, id, group);
                 }
-                let test = if matches!(op, Op::Smaller(..)) { codes.less } else { codes.greater };
+                let test = if matches!(op, Op::Min(..)) { codes.less } else { codes.greater };
                 return out.extend([test, SELECT]);
             }
-            Op::Choose(when, a, b) => {
+            Op::Select(when, a, b) => {
                 for id in [a, b, when] {
                     self.read(out, id, group);
                 }
@@ -303,12 +298,12 @@ impl<'a> Writer<'a> {
         }
         out.push(match op {
             Op::Add(..) => codes.add,
-            Op::Subtract(..) => codes.subtract,
-            Op::Multiply(..) => codes.multiply,
-            Op::Divide(..) => codes.divide,
-            Op::Size(_) => codes.size,
-            Op::RoundDown(_) => codes.round_down,
-            Op::Less(..) => codes.less,
+            Op::Sub(..) => codes.subtract,
+            Op::Mul(..) => codes.multiply,
+            Op::Div(..) => codes.divide,
+            Op::Abs(_) => codes.size,
+            Op::Floor(_) => codes.round_down,
+            Op::Lt(..) => codes.less,
             Op::And(..) => I32_AND,
             Op::Or(..) => I32_OR,
             Op::Not(_) => I32_IS_ZERO,
@@ -319,13 +314,13 @@ impl<'a> Writer<'a> {
     fn read(&self, out: &mut Vec<u8>, id: Id, group: &Group) {
         let value = &self.program.values[id];
         match value.op {
-            Op::Number(number) => self.number(out, number),
-            Op::Truth(truth) => whole(out, i64::from(truth)),
+            Op::Const(number) => self.number(out, number),
+            Op::Bool(truth) => whole(out, i64::from(truth)),
             Op::Input(k) => self.load(out, self.inputs + k * SLOT, Type::Number),
             Op::Tunable(k) => self.load(out, self.tunables + k * SLOT, Type::Number),
-            _ => match self.plan.held.binary_search(&id) {
-                Ok(place) if group.values.binary_search(&id).is_err() => {
-                    self.load(out, self.held + place * SLOT, value.kind);
+            _ => match self.schedule.held.binary_search(&id) {
+                Ok(idx) if group.values.binary_search(&id).is_err() => {
+                    self.load(out, self.held + idx * SLOT, value.kind);
                 }
                 _ => {
                     out.push(LOCAL_GET);
@@ -345,13 +340,13 @@ impl<'a> Writer<'a> {
 
     fn load(&self, out: &mut Vec<u8>, address: usize, kind: Type) {
         whole(out, 0);
-        access(out, if kind == Type::Truth { I32_LOAD } else { self.codes.load }, address);
+        access(out, if kind == Type::Bool { I32_LOAD } else { self.codes.load }, address);
     }
 
     fn store(&self, out: &mut Vec<u8>, address: usize, id: Id, group: &Group) {
         whole(out, 0);
         self.read(out, id, group);
-        let truth = self.program.values[id].kind == Type::Truth;
+        let truth = self.program.values[id].kind == Type::Bool;
         access(out, if truth { I32_STORE } else { self.codes.store }, address);
     }
 
@@ -367,7 +362,6 @@ fn whole(out: &mut Vec<u8>, value: i64) {
     signed(out, value);
 }
 
-/// The address is part of the instruction, which adds it to the zero on the stack.
 fn access(out: &mut Vec<u8>, code: u8, address: usize) {
     const ALIGNED_TO_4: u8 = 2;
     out.extend([code, ALIGNED_TO_4]);

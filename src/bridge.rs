@@ -1,5 +1,4 @@
-//! Plain functions for the project page, which runs the compiler in the browser. Text and numbers
-//! go through shared lists: the page writes to them, calls a function, and reads the answer.
+//! C ABI for the project page. Text and numbers go through shared buffers.
 
 use std::cell::RefCell;
 use std::fmt::Write;
@@ -8,14 +7,14 @@ use crate::check::Type;
 use crate::compile::{Compiled, compile, with_probes};
 use crate::diagram::Problem;
 use crate::emit_wasm::Module;
-use crate::generate::{Dice, random_diagram};
+use crate::generate::{Rng, random_diagram};
 use crate::lower::lower;
 use crate::marble::Marble;
+use crate::mutation::{MUTATIONS, mutate};
 use crate::optimize::optimize;
 use crate::program::{Port, Precision, Program};
-use crate::ranges::{Span, ranges};
-use crate::sabotage::{BUGS, plant};
-use crate::trial::Trial;
+use crate::ranges::{Interval, ranges};
+use crate::vectors::TestVectors;
 use crate::{emit_c, emit_wasm};
 
 #[derive(Default)]
@@ -30,11 +29,10 @@ thread_local! {
     static SHARED: RefCell<Shared> = RefCell::new(Shared::default());
 }
 
-fn with<T>(work: impl FnOnce(&mut Shared) -> T) -> T {
-    SHARED.with_borrow_mut(work)
+fn with<T>(cost: impl FnOnce(&mut Shared) -> T) -> T {
+    SHARED.with_borrow_mut(cost)
 }
 
-/// Makes room for a text of this many bytes, and says where to write it.
 #[unsafe(no_mangle)]
 pub extern "C" fn text_room(length: usize) -> *mut u8 {
     with(|shared| {
@@ -63,8 +61,6 @@ pub extern "C" fn numbers_place() -> *const f64 {
     with(|shared| shared.numbers.as_ptr())
 }
 
-/// Compiles the diagram in the shared text, and leaves a description of the result there. The
-/// module also gives out what every wire carries, so the page can show it.
 #[unsafe(no_mangle)]
 pub extern "C" fn compile_shared(single: bool) {
     with(|shared| {
@@ -84,8 +80,8 @@ pub extern "C" fn compile_shared(single: bool) {
 }
 
 fn probed_module(compiled: &Compiled) -> (Module, Vec<String>) {
-    let probed = with_probes(&compiled.diagram, &compiled.checked);
-    let mut program = lower(&probed, &compiled.checked, compiled.program.precision);
+    let probed = with_probes(&compiled.diagram, &compiled.analysis);
+    let mut program = lower(&probed, &compiled.analysis, compiled.program.precision);
     optimize(&mut program);
     let names = program.outputs.iter().map(|(name, _)| name.clone()).collect();
     (emit_wasm::emit(&program), names)
@@ -101,20 +97,19 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
 }
 
 fn describe(compiled: &Compiled, module: &Module, probes: &[String]) -> String {
-    let Compiled { diagram, checked, program, .. } = compiled;
+    let Compiled { diagram, analysis, program, .. } = compiled;
     let code = emit_c::emit(program);
-    let name_of = |place: &Option<usize>| {
-        place.map_or("null".into(), |place| json(&diagram.blocks[place].name))
-    };
-    let plain = lower(diagram, checked, program.precision);
-    let spans = ranges(&plain);
-    let blocks = plain.blocks.iter().enumerate().map(|(place, (name, id))| {
-        let truth = checked.types[place] == Type::Truth;
+    let name_of =
+        |idx: &Option<usize>| idx.map_or("null".into(), |idx| json(&diagram.blocks[idx].name));
+    let plain = lower(diagram, analysis, program.precision);
+    let intervals = ranges(&plain);
+    let blocks = plain.blocks.iter().enumerate().map(|(idx, (name, id))| {
+        let truth = analysis.types[idx] == Type::Bool;
         format!(
             "{{\"name\":{},\"unit\":{},\"range\":{}}}",
             json(name),
-            json(&if truth { "yes or no".into() } else { checked.units[place].to_string() }),
-            describe_span(spans[*id])
+            json(&if truth { "yes or no".into() } else { analysis.units[idx].to_string() }),
+            describe_interval(intervals[*id])
         )
     });
     let ports = |program: &Program| {
@@ -133,21 +128,20 @@ fn describe(compiled: &Compiled, module: &Module, probes: &[String]) -> String {
         ("probes", list(probes.iter().map(|name| json(name)))),
         ("inputPlace", module.inputs.to_string()),
         ("outputPlace", module.outputs.to_string()),
-        ("work", program.work().to_string()),
+        ("work", program.cost().to_string()),
     ] {
         let _ = write!(out, ",\"{name}\":{value}");
     }
     out + "}"
 }
 
-/// JSON has no infinity, so a side without an end is null.
-fn describe_span(span: Span) -> String {
+/// JSON has no infinity.
+fn describe_interval(interval: Interval) -> String {
     let side = |end: f64| if end.is_finite() { format!("{end:?}") } else { "null".into() };
-    format!("[{},{}]", side(span.low), side(span.high))
+    format!("[{},{}]", side(interval.low), side(interval.high))
 }
 
 fn describe_problems(text: &str, problems: &[Problem]) -> String {
-    // The page points at blocks by name, and the name is the first word of a line.
     let blamed = |problem: &Problem| {
         let line = text.lines().nth(problem.line - 1).unwrap_or_default();
         let declares = ["input ", "tunable ", "output "];
@@ -165,9 +159,8 @@ fn describe_problems(text: &str, problems: &[Problem]) -> String {
     format!("{{\"works\":false,\"problems\":{}}}", list(problems))
 }
 
-/// Makes a random diagram, and compiles it with one planted bug or, for a number past the last bug,
-/// without. The shared text gets the sizes, and the shared numbers get the inputs of every tick and
-/// then what must come out.
+/// `bug` past the end of the list means no mutation. Afterwards `numbers` holds inputs, then
+/// expected outputs.
 #[unsafe(no_mangle)]
 pub extern "C" fn random_trial(seed: u32, size: usize, bug: usize) {
     const TICKS: usize = 60;
@@ -177,10 +170,11 @@ pub extern "C" fn random_trial(seed: u32, size: usize, bug: usize) {
         let mut compiled = compile(&text, Precision::Double).unwrap_or_else(|problems| {
             panic!("random diagram {seed} was refused: {problems:?}");
         });
-        let mut dice = Dice::new(seed);
-        let trial = Trial::random(&compiled, TICKS, &mut dice);
-        let planted =
-            BUGS.get(bug).is_some_and(|(bug, _)| plant(&mut compiled.program, *bug, &mut dice));
+        let mut rng = Rng::new(seed);
+        let vectors = TestVectors::random(&compiled, TICKS, &mut rng);
+        let planted = MUTATIONS
+            .get(bug)
+            .is_some_and(|(bug, _)| mutate(&mut compiled.program, *bug, &mut rng));
         let module = emit_wasm::emit(&compiled.program);
         let sizes = [
             usize::from(planted),
@@ -193,7 +187,8 @@ pub extern "C" fn random_trial(seed: u32, size: usize, bug: usize) {
         ];
         shared.text = list(sizes.map(|size| size.to_string())).into_bytes();
         shared.module = module.bytes;
-        shared.numbers = trial.inputs.iter().chain(&trial.expected).flatten().copied().collect();
+        shared.numbers =
+            vectors.inputs.iter().chain(&vectors.expected).flatten().copied().collect();
     });
 }
 
@@ -207,8 +202,6 @@ pub extern "C" fn marble_flick(x: f64, y: f64) {
     with(|shared| shared.marble.iter_mut().for_each(|marble| marble.flick([x, y])));
 }
 
-/// Tilts the plate for one tick. The shared numbers then hold the marble's place, the tilt and the
-/// last photo, each in both directions.
 #[unsafe(no_mangle)]
 pub extern "C" fn marble_step(tilt_x: f64, tilt_y: f64) {
     with(|shared| {

@@ -1,5 +1,3 @@
-//! What the compiler accepts, and how it explains what it refuses.
-
 use blocks::compile::compile;
 use blocks::diagram::Mistake;
 use blocks::program::Precision;

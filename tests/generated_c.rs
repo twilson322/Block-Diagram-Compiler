@@ -1,18 +1,16 @@
-//! Compiles random diagrams to C, runs them, and compares every bit with the interpreter. The study
-//! does this for many more diagrams, on more compilers and as WebAssembly.
+//! Small version of the fuzz study that only needs cc.
 
 use std::fs;
 use std::process::Command;
 
 use blocks::compile::compile;
 use blocks::emit_c;
-use blocks::generate::{Dice, random_diagram};
+use blocks::generate::{Rng, random_diagram};
 use blocks::program::Precision;
-use blocks::trial::Trial;
+use blocks::vectors::TestVectors;
 
 const TICKS: usize = 40;
 
-/// Prints the bits of every output, so nothing is lost on the way.
 fn main_file(name: &str, inputs: usize, tunables: bool, state: bool, outputs: usize) -> String {
     let tunables_type = if tunables { format!("{name}_tunables tunables; ") } else { "".into() };
     let state_type = if state { format!("{name}_state state; ") } else { "".into() };
@@ -39,7 +37,7 @@ fn compiled_c_matches_the_interpreter() {
     for seed in 1..=25 {
         let compiled = compile(&random_diagram(seed, 40), Precision::Double).unwrap();
         let program = &compiled.program;
-        let trial = Trial::random(&compiled, TICKS, &mut Dice::new(seed));
+        let vectors = TestVectors::random(&compiled, TICKS, &mut Rng::new(seed));
         let code = emit_c::emit(program);
         let name = &program.name;
         let file = |ending: &str| folder.join(format!("{name}{ending}"));
@@ -60,7 +58,8 @@ fn compiled_c_matches_the_interpreter() {
             .arg("-lm")
             .status();
         assert!(build.expect("a C compiler is installed").success());
-        let input: Vec<u8> = trial.inputs.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+        let input: Vec<u8> =
+            vectors.inputs.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
         fs::write(file(".in"), input).unwrap();
         let input = fs::File::open(file(".in")).unwrap();
         let run = Command::new(file("")).stdin(input).output().unwrap();
@@ -70,7 +69,7 @@ fn compiled_c_matches_the_interpreter() {
         let rows: Vec<Vec<f64>> =
             outputs.chunks(program.outputs.len()).map(<[_]>::to_vec).collect();
         assert_eq!(rows.len(), TICKS);
-        assert_eq!(trial.first_difference(&rows), None, "seed {seed}");
+        assert_eq!(vectors.first_difference(&rows), None, "seed {seed}");
     }
     fs::remove_dir_all(&folder).unwrap();
 }

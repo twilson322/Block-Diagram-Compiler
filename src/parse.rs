@@ -1,11 +1,11 @@
-//! Reads a diagram file. Every line declares one input, tunable number, block or output.
+//! Parser for .diagram files, one declaration per line.
 
 use std::collections::HashMap;
 
 use crate::diagram::{Block, Diagram, Kind, Mistake, Output, Problem, Range, Setting};
 use crate::units::Unit;
 
-/// Names that mean something in the generated C.
+/// C keywords and names the generated code uses.
 const RESERVED: [&str; 45] = [
     "auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double",
     "else", "enum", "extern", "false", "float", "floor", "for", "goto", "if", "inline", "inputs",
@@ -16,7 +16,7 @@ const RESERVED: [&str; 45] = [
 
 type Words<'a> = std::iter::Peekable<std::str::SplitWhitespace<'a>>;
 
-/// A block whose inputs are still names.
+/// Inputs are still unresolved names.
 struct Draft<'a> {
     name: &'a str,
     kind: Kind,
@@ -107,8 +107,8 @@ impl<'a> Reader<'a> {
     fn connect(self) -> Result<Diagram, Vec<Problem>> {
         let mut problems = Vec::new();
         let mut places = HashMap::new();
-        for (place, block) in self.blocks.iter().enumerate() {
-            if places.insert(block.name, place).is_some() {
+        for (idx, block) in self.blocks.iter().enumerate() {
+            if places.insert(block.name, idx).is_some() {
                 let text = format!("there are two blocks named {}", block.name);
                 problems.push(problem(Mistake::Name, block.line, text));
             }
@@ -203,11 +203,11 @@ fn block<'a>(name: &'a str, words: &mut Words<'a>, line: usize) -> Result<Draft<
         "limit" => {
             Kind::Limit { low: take(&mut settings, "low")?, high: take(&mut settings, "high")? }
         }
-        "smaller" => Kind::Smaller,
-        "larger" => Kind::Larger,
-        "size" => Kind::Size,
-        "sine" => Kind::Sine,
-        "cosine" => Kind::Cosine,
+        "smaller" => Kind::Min,
+        "larger" => Kind::Max,
+        "size" => Kind::Abs,
+        "sine" => Kind::Sin,
+        "cosine" => Kind::Cos,
         "less" => Kind::Less,
         "and" => Kind::And,
         "or" => Kind::Or,
@@ -252,7 +252,6 @@ fn block<'a>(name: &'a str, words: &mut Words<'a>, line: usize) -> Result<Draft<
     Ok(Draft { name, kind, inputs, every, line })
 }
 
-/// Settings that no unit or wire could make right.
 fn check_values(kind: &Kind) -> Result<(), String> {
     let ordered = |low: &Setting, high: &Setting| {
         if low.value <= high.value { Ok(()) } else { Err("low is above high".to_string()) }
@@ -334,7 +333,7 @@ fn unit_in_brackets(words: &mut Words) -> Result<(f64, Unit), String> {
     }
 }
 
-/// Numbers with commas between them and one unit behind the last, such as `0,2.5[m]`.
+/// e.g. `0,2.5[m]`
 fn list(text: &str) -> Result<Vec<Setting>, String> {
     let (numbers, unit) = match text.split_once('[') {
         Some((numbers, unit)) => (numbers, unit.strip_suffix(']').ok_or("a ] is missing")?),

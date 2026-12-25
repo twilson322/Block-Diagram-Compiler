@@ -1,8 +1,4 @@
-//! The compiler on the command line.
-//!
-//!     blockc diagrams/marble.diagram [--single] [--out <folder>]
-//!
-//! It writes <name>.c, <name>.h and <name>.wasm, or says what is wrong with the diagram.
+//! Usage: blockc diagrams/marble.diagram [--single] [--out <folder>]
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -52,7 +48,7 @@ fn run() -> Result<(), String> {
         "{}: {} blocks, {} operations, {} before optimizing",
         program.name,
         compiled.diagram.blocks.len(),
-        program.work(),
+        program.cost(),
         compiled.work_before
     );
     Ok(())

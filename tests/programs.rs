@@ -1,21 +1,19 @@
-//! What the compiled programs compute.
-
 use blocks::check::check;
 use blocks::compile::{Compiled, compile};
-use blocks::generate::{Dice, random_diagram};
+use blocks::generate::{Rng, random_diagram};
 use blocks::interpret::Interpreter;
 use blocks::lower::lower;
+use blocks::mutation::{MUTATIONS, mutate};
 use blocks::program::{Op, Precision};
 use blocks::ranges::ranges;
-use blocks::sabotage::{BUGS, plant};
-use blocks::trial::Trial;
+use blocks::vectors::TestVectors;
 use blocks::{emit_c, emit_wasm};
 
 fn compiled(text: &str) -> Compiled {
     compile(text, Precision::Double).unwrap_or_else(|problems| panic!("{problems:?}\n{text}"))
 }
 
-/// Every number that the interpreter finds has to lie in the range that the compiler promised.
+/// Soundness of the interval analysis.
 #[test]
 fn ranges_hold_what_happens() {
     for seed in 1..=300 {
@@ -23,14 +21,14 @@ fn ranges_hold_what_happens() {
         let compiled = compiled(&text);
         let diagram = &compiled.diagram;
         let program = lower(diagram, &check(diagram).unwrap(), Precision::Double);
-        let spans = ranges(&program);
-        let trial = Trial::random(&compiled, 200, &mut Dice::new(seed));
+        let intervals = ranges(&program);
+        let vectors = TestVectors::random(&compiled, 200, &mut Rng::new(seed));
         let mut interpreter = Interpreter::new(diagram, Precision::Double);
-        for inputs in &trial.inputs {
-            interpreter.step(inputs, &trial.tunables);
-            for (place, (name, id)) in program.blocks.iter().enumerate() {
-                let value = interpreter.output_of(place);
-                assert!(spans[*id].holds(value), "{name} is {value} in seed {seed}");
+        for inputs in &vectors.inputs {
+            interpreter.step(inputs, &vectors.tunables);
+            for (idx, (name, id)) in program.blocks.iter().enumerate() {
+                let value = interpreter.output_of(idx);
+                assert!(intervals[*id].contains(value), "{name} is {value} in seed {seed}");
             }
         }
     }
@@ -43,11 +41,11 @@ fn a_needless_limit_is_removed() {
          a = gain u by=2\nb = limit a low=-3 high=3\noutput y = b\n",
     )
     .program;
-    let limits = program.values.iter().filter(|value| matches!(value.op, Op::Smaller(..)));
+    let limits = program.values.iter().filter(|value| matches!(value.op, Op::Min(..)));
     assert_eq!(limits.count(), 1, "only the limit of the input is left");
 }
 
-/// A random diagram found that the optimizer looked through a slow "not" at its fast input.
+/// Regression: folding `not` across rates read an input that had already changed.
 #[test]
 fn a_slow_not_holds_its_answer() {
     let text = "diagram test\nrate 100 Hz\ninput u from -1 to 1\nzero = constant value=0\n\
@@ -80,11 +78,10 @@ fn a_smooth_block_never_leaves_its_input() {
     let text = "diagram test\nrate 100 Hz\ninput u from -1 to 1\n\
                 s = smooth u time=0.2[s]\noutput y = s\n";
     let program = compiled(text).program;
-    let span = ranges(&program)[program.outputs[0].1];
-    assert!(span.low > -1.001 && span.high < 1.001, "{span:?}");
+    let interval = ranges(&program)[program.outputs[0].1];
+    assert!(interval.low > -1.001 && interval.high < 1.001, "{interval:?}");
 }
 
-/// The same diagram always gives the same files, so a change in them means a change in it.
 #[test]
 fn output_is_repeatable() {
     for seed in 1..=50 {
@@ -97,11 +94,11 @@ fn output_is_repeatable() {
 
 #[test]
 fn every_bug_can_be_planted() {
-    for (bug, name) in BUGS {
+    for (bug, name) in MUTATIONS {
         let planted = (1..200).any(|seed| {
             let mut program = compiled(&random_diagram(seed, 40)).program;
             let before = program.clone();
-            plant(&mut program, bug, &mut Dice::new(seed)) && program != before
+            mutate(&mut program, bug, &mut Rng::new(seed)) && program != before
         });
         assert!(planted, "{name}");
     }

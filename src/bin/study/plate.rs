@@ -1,13 +1,13 @@
-//! Lets the compiled marble controller do its job: follow a circle with a noisy, late camera, from
-//! many starts, while someone flicks the marble.
+//! Closed loop with the marble plant: track a circle with a noisy, delayed camera and random
+//! flicks.
 
 use blocks::compile::{Compiled, compile};
-use blocks::generate::Dice;
+use blocks::generate::Rng;
 use blocks::interpret::Interpreter;
 use blocks::marble::{Marble, TICK};
 use blocks::program::Precision;
 
-use crate::{in_parallel, list, object, quoted};
+use crate::{list, object, parallel_map, quoted};
 
 const RUNS: u64 = 300;
 const SECONDS: f64 = 20.0;
@@ -29,8 +29,8 @@ fn target(time: f64) -> [f64; 2] {
 
 fn drive(compiled: &Compiled, seed: u64) -> Run {
     let Compiled { diagram, program, .. } = compiled;
-    let mut dice = Dice::new(seed);
-    let start = [dice.between(-0.2, 0.2), dice.between(-0.2, 0.2)];
+    let mut rng = Rng::new(seed);
+    let start = [rng.between(-0.2, 0.2), rng.between(-0.2, 0.2)];
     let mut marble = Marble::at(start, NOISE, seed);
     let mut controllers = [0, 1].map(|_| Interpreter::new(diagram, program.precision));
     let tunables: Vec<f64> = program.tunables.iter().map(|port| port.start).collect();
@@ -40,7 +40,7 @@ fn drive(compiled: &Compiled, seed: u64) -> Run {
         let time = tick as f64 * TICK;
         let goal = target(time);
         if tick == ticks / 2 {
-            let angle = dice.between(0.0, std::f64::consts::TAU);
+            let angle = rng.between(0.0, std::f64::consts::TAU);
             marble.flick([FLICK * angle.cos(), FLICK * angle.sin()]);
         }
         let photo = marble.photo();
@@ -69,7 +69,7 @@ pub fn run() -> String {
     let rows =
         [("Double", Precision::Double), ("Single", Precision::Single)].map(|(name, precision)| {
             let compiled = compile(text, precision).expect("the marble diagram is right");
-            let runs = in_parallel(&seeds, |&seed| drive(&compiled, seed));
+            let runs = parallel_map(&seeds, |&seed| drive(&compiled, seed));
             let stayed: Vec<&Run> = runs.iter().filter(|run| run.stayed).collect();
             let error =
                 stayed.iter().map(|run| run.error).sum::<f64>() / stayed.len().max(1) as f64;

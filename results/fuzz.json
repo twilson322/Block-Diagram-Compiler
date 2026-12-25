@@ -1,4 +1,5 @@
-{"diagrams":20000,"outputs":2405820,"severalRates":13929,"withMemory":13368,"hosts":[{"name":"gcc","wrong":0},
-{"name":"clang","wrong":0},
-{"name":"gcc with memory checks","wrong":0},
-{"name":"WebAssembly","wrong":0}],"blocks":{"and":6570,"constant":27635,"cosine":6671,"delay":27762,"gain":62221,"input":50181,"integrate":27880,"larger":27864,"less":55576,"limit":38509,"not":6466,"or":6463,"product":49458,"sine":6657,"size":27869,"slope":27510,"smaller":27823,"smooth":28025,"sum":83164,"switch":19260,"table":27764,"tunable":9967}}
+{"diagrams":20000,"outputs":2405820,"severalRates":13929,"withMemory":13368,"hosts":[{"name":"gcc","diagrams":20000,"wrong":0},
+{"name":"clang","diagrams":20000,"wrong":0},
+{"name":"gcc with memory checks","diagrams":20000,"wrong":0},
+{"name":"WebAssembly","diagrams":20000,"wrong":0},
+{"name":"clang for a Cortex-M4","diagrams":10000,"wrong":0}],"blocks":{"and":6570,"constant":27635,"cosine":6671,"delay":27762,"gain":62221,"input":50181,"integrate":27880,"larger":27864,"less":55576,"limit":38509,"not":6466,"or":6463,"product":49458,"sine":6657,"size":27869,"slope":27510,"smaller":27823,"smooth":28025,"sum":83164,"switch":19260,"table":27764,"tunable":9967}}

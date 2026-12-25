@@ -55,7 +55,7 @@ def charts(results):
         "hosts": table(
             ["Compiled with", "Diagrams", "Wrong"],
             [
-                [host["name"], number(results.fuzz["diagrams"]), str(host["wrong"])]
+                [host["name"], number(host["diagrams"]), str(host["wrong"])]
                 for host in results.fuzz["hosts"]
             ],
         ),
@@ -166,6 +166,7 @@ def numbers_for_text(results, small):
     return {
         "diagrams": number(results.fuzz["diagrams"]),
         "outputs": number(results.fuzz["outputs"]),
+        "chipDiagrams": number(results.fuzz["hosts"][-1]["diagrams"]),
         "severalRates": number(results.fuzz["severalRates"]),
         "bugCount": str(len(results.bugs["bugs"])),
         "plants": number(results.bugs["plants"]),

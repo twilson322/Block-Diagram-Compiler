@@ -1,8 +1,6 @@
-//! A block diagram as a graph: blocks, and the signals that connect them.
-
 use crate::units::Unit;
 
-/// A number in base units, as written in a setting.
+/// Value in SI units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Setting {
     pub value: f64,
@@ -17,13 +15,12 @@ pub struct Range {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
-    /// A sensor value or a command. `scale` turns the outside unit into base units.
+    /// `scale` converts to SI.
     Input {
         range: Range,
         scale: f64,
         unit: Unit,
     },
-    /// A number that can still be tuned while the code runs.
     Tunable {
         value: f64,
         range: Range,
@@ -32,11 +29,9 @@ pub enum Kind {
     },
     Constant(Setting),
     Gain(Setting),
-    /// Adds or subtracts, one sign per input.
     Sum {
         minus: Vec<bool>,
     },
-    /// Multiplies or divides, one flag per input.
     Product {
         divides: Vec<bool>,
     },
@@ -44,24 +39,22 @@ pub enum Kind {
         low: Setting,
         high: Setting,
     },
-    Smaller,
-    Larger,
-    Size,
-    Sine,
-    Cosine,
-    /// True while the first input is less than the second.
+    Min,
+    Max,
+    Abs,
+    Sin,
+    Cos,
     Less,
     And,
     Or,
     Not,
-    /// The second input while the first one is true, otherwise the third.
+    /// inputs: condition, then, else
     Switch,
-    /// Straight lines between points, and level outside of them.
+    /// Piecewise linear, constant outside.
     Table {
         x: Vec<Setting>,
         y: Vec<Setting>,
     },
-    /// Gives out what came in on the tick before. A truth starts as `yes` or `no`.
     Delay {
         start: Setting,
         truth: bool,
@@ -70,7 +63,7 @@ pub enum Kind {
         start: Setting,
         limits: Option<[Setting; 2]>,
     },
-    /// Follows its input with a time constant, which takes noise out.
+    /// First-order low-pass.
     Smooth {
         time: Setting,
     },
@@ -78,7 +71,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The word for this block in a diagram file.
     pub fn word(&self) -> &'static str {
         match self {
             Kind::Input { .. } => "input",
@@ -88,11 +80,11 @@ impl Kind {
             Kind::Sum { .. } => "sum",
             Kind::Product { .. } => "product",
             Kind::Limit { .. } => "limit",
-            Kind::Smaller => "smaller",
-            Kind::Larger => "larger",
-            Kind::Size => "size",
-            Kind::Sine => "sine",
-            Kind::Cosine => "cosine",
+            Kind::Min => "smaller",
+            Kind::Max => "larger",
+            Kind::Abs => "size",
+            Kind::Sin => "sine",
+            Kind::Cos => "cosine",
             Kind::Less => "less",
             Kind::And => "and",
             Kind::Or => "or",
@@ -106,9 +98,8 @@ impl Kind {
         }
     }
 
-    /// Whether the output depends on the input of the same tick. Blocks that only pass on what they
-    /// remember can close a feedback loop.
-    pub fn passes_through(&self) -> bool {
+    /// Blocks without feedthrough can break an algebraic loop.
+    pub fn has_direct_feedthrough(&self) -> bool {
         !matches!(self, Kind::Delay { .. } | Kind::Integrate { .. })
     }
 }
@@ -118,7 +109,6 @@ pub struct Block {
     pub name: String,
     pub kind: Kind,
     pub inputs: Vec<usize>,
-    /// Runs on every n-th tick, and holds its output in between.
     pub every: u32,
     pub line: usize,
 }
@@ -141,7 +131,6 @@ pub struct Diagram {
 }
 
 impl Diagram {
-    /// Seconds between two runs of a block.
     pub fn period(&self, block: usize) -> f64 {
         f64::from(self.blocks[block].every) / self.rate
     }
@@ -155,7 +144,6 @@ impl Diagram {
     }
 }
 
-/// A mistake in a diagram, in words that say what to change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Problem {
     pub mistake: Mistake,
