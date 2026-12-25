@@ -1,6 +1,2 @@
-# MATLAB and build leftovers
-*.asv
-*.autosave
-slprj/
-build/
+target/
 __pycache__/
