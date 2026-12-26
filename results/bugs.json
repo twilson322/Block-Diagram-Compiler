@@ -7,4 +7,4 @@
 {"name":"Removes a limit that is needed","diagrams":6236,"noticed":228},
 {"name":"Simplifies x + 0 to x","diagrams":14967,"noticed":47},
 {"name":"Rounds a constant","diagrams":2051,"noticed":664},
-{"name":"Mixes up two memories","diagrams":2514,"noticed":840}]}
+{"name":"Mixes up two stored values","diagrams":2514,"noticed":840}]}

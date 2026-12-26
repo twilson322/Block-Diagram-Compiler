@@ -19,7 +19,7 @@ const KINDS: [Kind; 6] = [
     Kind { name: "Adds meters to seconds", mistake: Mistake::Unit, lines: mixed_units },
     Kind { name: "Loop without a delay", mistake: Mistake::Loop, lines: ring },
     Kind { name: "Can divide by zero", mistake: Mistake::Zero, lines: zero },
-    Kind { name: "Number where yes or no belongs", mistake: Mistake::Wiring, lines: wrong_type },
+    Kind { name: "Number used as a yes or no signal", mistake: Mistake::Wiring, lines: wrong_type },
     Kind { name: "Wire from a block that is missing", mistake: Mistake::Name, lines: missing },
     Kind { name: "Setting left out", mistake: Mistake::Writing, lines: no_setting },
 ];

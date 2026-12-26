@@ -38,7 +38,7 @@ pub const MUTATIONS: [(Mutation, &str); 10] = [
     (Mutation::LostLimit, "Removes a limit that is needed"),
     (Mutation::PlusZero, "Simplifies x + 0 to x"),
     (Mutation::ShortConstant, "Rounds a constant"),
-    (Mutation::WrongMemory, "Mixes up two memories"),
+    (Mutation::WrongMemory, "Mixes up two stored values"),
 ];
 
 /// Returns false if the program has nothing to mutate.

@@ -60,7 +60,7 @@ def charts(results):
             ],
         ),
         "bugs": table(
-            ["Planted bug", "Caught when present", "Diagrams until caught"],
+            ["Added bug", "Found when present", "Diagrams until found"],
             [
                 [
                     bug["name"],
@@ -71,7 +71,7 @@ def charts(results):
             ],
         ),
         "mistakes": table(
-            ["Mistake", "Refused", "Right reason"],
+            ["Mistake", "Refused", "Correct reason given"],
             [
                 [
                     kind["name"],
@@ -127,7 +127,7 @@ def charts(results):
             ],
         ),
         "plate": table(
-            ["Precision", "Stayed on", "Average miss"],
+            ["Precision", "Stayed on", "Average error"],
             [
                 [
                     precision["name"],

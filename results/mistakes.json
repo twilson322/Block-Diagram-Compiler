@@ -1,6 +1,6 @@
 {"diagrams":1000,"mistakes":[{"name":"Adds meters to seconds","refused":1000,"right":1000},
 {"name":"Loop without a delay","refused":1000,"right":1000},
 {"name":"Can divide by zero","refused":1000,"right":1000},
-{"name":"Number where yes or no belongs","refused":1000,"right":1000},
+{"name":"Number used as a yes or no signal","refused":1000,"right":1000},
 {"name":"Wire from a block that is missing","refused":1000,"right":1000},
 {"name":"Setting left out","refused":1000,"right":1000}]}
