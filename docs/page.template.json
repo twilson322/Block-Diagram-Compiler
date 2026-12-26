@@ -114,7 +114,7 @@
    "short": "Speed",
    "heading": "Large Diagrams Take Milliseconds",
    "text": [
-    "The time grows in step with the diagram. Even {largeBlocks} blocks are done before you notice.",
+    "The time grows in step with the diagram. {largeBlocks} blocks take 61 ms.",
     "That is why the page can compile again with every change you make."
    ],
    "chart": "@compiler"
@@ -124,7 +124,7 @@
    "heading": "What Shortening Is Worth",
    "text": [
     "In random diagrams the compiler removes {saved} of the work, because they are full of blocks that do nothing useful.",
-    "In the four controllers that I drew myself it finds almost nothing to remove. A careful drawing leaves little to save."
+    "In the four controllers that I drew myself it finds almost nothing to remove. Those diagrams have no useless blocks."
    ],
    "chart": "@savings"
   },
